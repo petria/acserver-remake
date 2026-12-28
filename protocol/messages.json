@@ -1,0 +1,547 @@
+{
+  "schemaVersion": 1,
+  "packetLimits": {
+    "tcpPayloadMax": 2048,
+    "udpDatagramMax": 2048
+  },
+  "primitives": {
+    "integerAndFloatEncoding": "little-endian",
+    "string": "uint8 byte length followed by raw bytes",
+    "stringW": "uint8 rune count followed by uint32le rune values",
+    "bigStringW": "uint16 rune count followed by uint32le rune values",
+    "md5": "16 raw bytes",
+    "vec3f": "three consecutive float32le values"
+  },
+  "messages": [
+    {
+      "id": "0x3D",
+      "name": "connection_request",
+      "transport": "TCP",
+      "direction": "client-to-server",
+      "status": "implemented",
+      "layout": "uint16 clientVersion, string guid; pickup adds stringW name, string team, string nation, string requestedCar, string password",
+      "evidence": "main.onNewConnection and main.onNewConnectionPickup"
+    },
+    {
+      "id": "0x41",
+      "name": "connection_accepted",
+      "transport": "TCP/UDP",
+      "direction": "server-to-client",
+      "status": "partial",
+      "layout": "uint32 timeLeft",
+      "evidence": "main.onNewConnection",
+      "notes": "The inspected normal path uses this response when the session type is zero; transport context needs runtime confirmation."
+    },
+    {
+      "id": "0x42",
+      "name": "version_mismatch",
+      "transport": "TCP/UDP",
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "uint16 serverVersion (0x00CA)",
+      "evidence": "main.onNewConnection"
+    },
+    {
+      "id": "0x3E",
+      "name": "connection_handshake",
+      "transport": "TCP/UDP",
+      "direction": "server-to-client",
+      "status": "partial",
+      "layout": "wide server name, track and configuration strings, model and skin strings, numeric session fields, grid data, session time delta, and an unresolved trailing uint32",
+      "evidence": "main.createNewCarConnection at 0x08221320",
+      "notes": "The second trailing uint32 at 0x82221e7 has no matching read in the inspected normal x64 path."
+    },
+    {
+      "id": "0x47",
+      "name": "chat_or_admin_command",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "implemented",
+      "layout": "uint8 sessionID, stringW message",
+      "evidence": "main.Car.OnMessageTCP and x64 onMessageTCP",
+      "notes": "Admin login uses /admin <password>. Authenticated /restart_session and /next_session commands are implemented."
+    },
+    {
+      "id": "0x46",
+      "name": "car_update",
+      "transport": "UDP",
+      "direction": "client-to-server",
+      "status": "implemented",
+      "layout": "byte pakSequenceId, uint32 remoteTimestamp, Vec3f pos, Vec3f rotation, Vec3f velocity, 4 byte tyreAngularSpeed, byte steerAngle, byte wheelAngle, uint16 engineRpm, byte gear, uint32 statusBytes, int16 performanceDelta, byte gas, float32 normalizedPos",
+      "evidence": "main.Car.onCarUpdate"
+    },
+    {
+      "id": "0x4C",
+      "name": "car_ready",
+      "transport": "UDP",
+      "direction": "client-to-server",
+      "status": "implemented",
+      "layout": "no payload after the identifier",
+      "evidence": "main.Car.OnMessage"
+    },
+    {
+      "id": "0x4F",
+      "name": "session_request",
+      "transport": "UDP",
+      "direction": "client-to-server",
+      "status": "partial",
+      "layout": "uint8 session selector; response uses the conditional 0x4A session layout",
+      "evidence": "main.Car.OnMessage"
+    },
+    {
+      "id": "0xF8",
+      "name": "time_sync",
+      "transport": "UDP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "client update reads two uint32 values; response path writes uint64 token followed by uint32 server time",
+      "evidence": "main.Car.OnMessage and ksnet.UDPSocket.ReceivePacket"
+    },
+    {
+      "id": "0xF9",
+      "name": "ping",
+      "transport": "UDP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "outbound uint32 time and uint16 currentPing; separate incoming path reads a uint64 token",
+      "evidence": "ksnet.UDPSocket.Ping and ksnet.UDPSocket.ReceivePacket",
+      "notes": "The two inspected layouts do not match and require runtime reconciliation."
+    },
+    {
+      "id": "0x4E",
+      "name": "udp_connection_check",
+      "transport": "UDP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "uint8 sessionID; response is emitted when the car has a UDP connection",
+      "evidence": "main.onMessage"
+    },
+    {
+      "id": "0xC8",
+      "name": "lobby_check",
+      "transport": "UDP",
+      "direction": "client-to-server",
+      "status": "implemented",
+      "layout": "response identifier 0xC8 followed by uint16 HTTP port; the inspected request handler ignores the request payload",
+      "evidence": "main.onLobbyCheckMessage at 0x0821e840 and main.HttpPort at 0x83f45d2"
+    },
+    {
+      "id": "0x49",
+      "name": "lap_completed_client",
+      "transport": "TCP",
+      "direction": "client-to-server",
+      "status": "partial",
+      "layout": "the x64 outgoing serializer uses a different sequence from the server-to-client layout",
+      "evidence": "x64 onLapCompleted at 0x14004b830"
+    },
+    {
+      "id": "0x49",
+      "name": "lap_completed_server",
+      "transport": "TCP/UDP",
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "uint8 sessionID, uint32 laptime, uint8 cuts, uint8 count, repeated uint8 sessionID, uint32 entryU32, uint16 entryU16, uint8 entryFlag, float32 trailingFloat",
+      "evidence": "main.SendLapCompletedMessage and x64 onRemoteLapCompleted",
+      "notes": "The inspected x64 loop uses local car vector length plus one instead of the received count."
+    },
+    {
+      "id": "0x4B",
+      "name": "race_over",
+      "transport": "TCP/UDP",
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "repeated uint8 sessionID, uint32 entryU32, uint16 entryU16, then uint8 trailingFlag; no count byte",
+      "evidence": "main.BroadcastRaceOverPacket and x64 dispatch"
+    },
+    {
+      "id": "0x58",
+      "name": "sector_split_client",
+      "transport": "TCP",
+      "direction": "client-to-server",
+      "status": "implemented",
+      "layout": "uint8 splitIndex, uint32 splitTime, uint8 cuts",
+      "evidence": "x64 onSectorSplit at 0x14004ff70"
+    },
+    {
+      "id": "0x58",
+      "name": "sector_split_server",
+      "transport": "TCP/UDP",
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "uint8 sessionID, uint8 splitIndex, uint32 splitTime, uint8 cuts",
+      "evidence": "x64 onRemoteSectorSplit at 0x14004fdc0"
+    },
+    {
+      "id": "0x52",
+      "name": "setup",
+      "transport": "TCP/UDP",
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "uint8 isFixed, uint8 count, repeated string name and float32 value",
+      "evidence": "main.Car.SendSetup and x64 onSetupReceived"
+    },
+    {
+      "id": "0x53",
+      "name": "drs_zones",
+      "transport": "TCP/UDP",
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "uint8 count, repeated two float32 values",
+      "evidence": "main.sendDRSZones and x64 onDRSZoneReceived",
+      "notes": "The in-memory DRSZone has a third field that is not transferred by this path."
+    },
+    {
+      "id": "0x54",
+      "name": "sun_angle",
+      "transport": "TCP/UDP",
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "float32 angle",
+      "evidence": "x64 onMessageTCP"
+    },
+    {
+      "id": "0x51",
+      "name": "welcome_message",
+      "transport": "TCP/UDP",
+      "direction": "server-to-client",
+      "status": "partial",
+      "layout": "uint8 type, bigStringW text; the business meaning of type is inferred",
+      "evidence": "x64 onWelcomeMessageReceived"
+    },
+    {
+      "id": "0x4A",
+      "name": "new_session",
+      "transport": "TCP/UDP",
+      "direction": "server-to-client",
+      "status": "partial",
+      "layout": "string name, uint8 index, uint8 type, uint16 time, uint16 laps, float32 dynamicGrip, then handshake byte or grid bytes and int64 time delta",
+      "evidence": "main.sendSessionToClient and x64 onNewSession",
+      "notes": "Grid count comes from local state in the inspected client path. Restart and session selection now emit entry-list grids and client-adjusted time deltas; race-specific and multi-client behavior remains partial."
+    },
+    {
+      "id": "0x44",
+      "name": "checksums",
+      "transport": "TCP",
+      "direction": "client-to-server",
+      "status": "partial",
+      "layout": "one or more 16-byte MD5 values with a count or list context not fully recovered",
+      "evidence": "main.Car.OnMessageTCP"
+    },
+    {
+      "id": "0x3B",
+      "name": "kick_user",
+      "transport": "TCP",
+      "direction": "client-to-server",
+      "status": "partial",
+      "layout": "payload not fully recovered",
+      "evidence": "main.Car.OnMessageTCP"
+    },
+    {
+      "id": "0x3F",
+      "name": "car_list_request",
+      "transport": "TCP",
+      "direction": "client-to-server",
+      "status": "partial",
+      "layout": "payload and car-list response not fully recovered",
+      "evidence": "main.Car.OnMessageTCP and main.SendCarList"
+    },
+    {
+      "id": "0x43",
+      "name": "driver_disconnect",
+      "transport": "TCP",
+      "direction": "client-to-server",
+      "status": "partial",
+      "layout": "disconnect path observed; complete payload and notification behavior not recovered",
+      "evidence": "main.Car.OnMessageTCP"
+    },
+    {
+      "id": "0x56",
+      "name": "damage_update",
+      "transport": "TCP",
+      "direction": "client-to-server",
+      "status": "partial",
+      "layout": "x64 inventory observes uint8 and float32 fields; complete layout unresolved",
+      "evidence": "x64 onMessageTCP"
+    },
+    {
+      "id": "0x50",
+      "name": "tyre_compound_changed",
+      "transport": "TCP",
+      "direction": "client-to-server",
+      "status": "partial",
+      "layout": "string compound; broadcast layout unresolved",
+      "evidence": "main.Car.OnMessageTCP"
+    },
+    {
+      "id": "0x64",
+      "name": "vote",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "server reads a vote byte; x64 inventory contains additional fields",
+      "evidence": "main.Car.OnMessageTCP and x64 onMessageTCP"
+    },
+    {
+      "id": "0x65",
+      "name": "vote_shared",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "shared vote read block; complete layout unresolved",
+      "evidence": "main.Car.OnMessageTCP and x64 onMessageTCP"
+    },
+    {
+      "id": "0x66",
+      "name": "vote_kick",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "server reads target session ID and vote byte; x64 inventory contains additional fields",
+      "evidence": "main.Car.OnMessageTCP and x64 onMessageTCP"
+    },
+    {
+      "id": "0x82",
+      "name": "client_event",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "x64 inventory observes two uint8 fields; complete event schema unresolved",
+      "evidence": "main.Car.onClientEvent and x64 onMessageTCP"
+    },
+    {
+      "id": "0x0D",
+      "name": "p2p_count",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "server reads uint16 count and uint8 control; x64 incoming path has a different partial sequence",
+      "evidence": "main.Car.OnMessageTCP and x64 onMessageTCP"
+    },
+    {
+      "id": "0x0E",
+      "name": "mandatory_pit",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "server reads uint8 state; server-to-client layout requires session context",
+      "evidence": "main.Car.OnMessageTCP and x64 onMessageTCP"
+    },
+    {
+      "id": "0x70",
+      "name": "partial_0x70",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "uint8, uint8, float32, float32 observed in x64 inventory",
+      "evidence": "x64 onMessageTCP"
+    },
+    {
+      "id": "0x78",
+      "name": "partial_0x78",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "uint8, uint8, stringW, int16, int16 observed in x64 inventory",
+      "evidence": "x64 onMessageTCP",
+      "notes": "Restart broadcasts use ambient and road bytes, stringW graphics, wind speed, and wind direction."
+    },
+    {
+      "id": "0x4D",
+      "name": "partial_0x4D",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "uint8 observed in x64 inventory",
+      "evidence": "x64 onMessageTCP"
+    },
+    {
+      "id": "0x5B",
+      "name": "partial_0x5B",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "uint8, uint8, stringW observed in x64 inventory",
+      "evidence": "x64 onMessageTCP"
+    },
+    {
+      "id": "0x5A",
+      "name": "partial_0x5A",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "uint8, string, string observed in x64 inventory",
+      "evidence": "x64 onMessageTCP"
+    },
+    {
+      "id": "0x67",
+      "name": "partial_0x67",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "int32 observed in x64 inventory",
+      "evidence": "x64 onMessageTCP"
+    },
+    {
+      "id": "0x68",
+      "name": "partial_0x68",
+      "transport": "TCP",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "two uint8 fields observed in x64 inventory",
+      "evidence": "x64 onMessageTCP"
+    },
+    {
+      "id": "0x38",
+      "name": "plugin_version",
+      "transport": "UDP plugin",
+      "direction": "bidirectional",
+      "status": "implemented",
+      "layout": "request identifier 0x38; response identifier 0x38 with uint8 protocol version 0x04",
+      "evidence": "main.udpOnMessage and main.udpSendVersion"
+    },
+    {
+      "id": "0xC9",
+      "name": "plugin_car_information",
+      "transport": "UDP plugin",
+      "direction": "bidirectional",
+      "status": "partial",
+      "layout": "uint8 sessionID and wide string; response type 0x36",
+      "evidence": "main.udpOnMessage"
+    },
+    {
+      "id": "0xCA",
+      "name": "plugin_chat_to_car",
+      "transport": "UDP plugin",
+      "direction": "plugin-to-server",
+      "status": "partial",
+      "layout": "uint8 sessionID and wide string",
+      "evidence": "main.udpOnMessage"
+    },
+    {
+      "id": "0xCB",
+      "name": "plugin_broadcast_chat",
+      "transport": "UDP plugin",
+      "direction": "plugin-to-server",
+      "status": "partial",
+      "layout": "wide string",
+      "evidence": "main.udpOnMessage"
+    },
+    {
+      "id": "0xCC",
+      "name": "plugin_session_index",
+      "transport": "UDP plugin",
+      "direction": "plugin-to-server",
+      "status": "partial",
+      "layout": "int16 session index; -1 selects current session",
+      "evidence": "main.udpOnMessage"
+    },
+    {
+      "id": "0xCD",
+      "name": "plugin_set_session_info",
+      "transport": "UDP plugin",
+      "direction": "plugin-to-server",
+      "status": "partial",
+      "layout": "unresolved",
+      "evidence": "main.udpOnSetSessionInfo"
+    },
+    {
+      "id": "0xCE",
+      "name": "plugin_kick_user",
+      "transport": "UDP plugin",
+      "direction": "plugin-to-server",
+      "status": "partial",
+      "layout": "unresolved",
+      "evidence": "main.udpOnKickUser"
+    },
+    {
+      "id": "0xCF",
+      "name": "plugin_next_session",
+      "transport": "UDP plugin",
+      "direction": "plugin-to-server",
+      "status": "partial",
+      "layout": "no payload established",
+      "evidence": "main.udpOnMessage"
+    },
+    {
+      "id": "0xD0",
+      "name": "plugin_restart_session",
+      "transport": "UDP plugin",
+      "direction": "plugin-to-server",
+      "status": "partial",
+      "layout": "no payload established",
+      "evidence": "main.udpOnMessage"
+    },
+    {
+      "id": "0xD1",
+      "name": "plugin_admin_command",
+      "transport": "UDP plugin",
+      "direction": "plugin-to-server",
+      "status": "implemented",
+      "layout": "wide string admin command; /restart_session and /next_session are implemented",
+      "evidence": "main.udpOnMessage and main.onAdminCommand"
+    },
+    {
+      "id": "0x33",
+      "name": "plugin_new_connection",
+      "transport": "UDP plugin",
+      "direction": "server-to-plugin",
+      "status": "partial",
+      "layout": "outbound connection information; complete layout unresolved",
+      "evidence": "main.udpSendNewConnection"
+    },
+    {
+      "id": "0x34",
+      "name": "plugin_connection_closed",
+      "transport": "UDP plugin",
+      "direction": "server-to-plugin",
+      "status": "partial",
+      "layout": "outbound connection-closed information; complete layout unresolved",
+      "evidence": "main.udpSendConnectionClosed"
+    },
+    {
+      "id": "0x35",
+      "name": "plugin_realtime_position",
+      "transport": "UDP plugin",
+      "direction": "server-to-plugin",
+      "status": "partial",
+      "layout": "outbound realtime position update; complete layout unresolved",
+      "evidence": "main.udpStepPlugin"
+    },
+    {
+      "id": "0x36",
+      "name": "plugin_car_information_response",
+      "transport": "UDP plugin",
+      "direction": "server-to-plugin",
+      "status": "partial",
+      "layout": "outbound car information; complete layout unresolved",
+      "evidence": "main.udpOnMessage"
+    },
+    {
+      "id": "0x39",
+      "name": "plugin_chat",
+      "transport": "UDP plugin",
+      "direction": "server-to-plugin",
+      "status": "partial",
+      "layout": "outbound chat; complete layout unresolved",
+      "evidence": "main.udpOnMessage"
+    },
+    {
+      "id": "0x3A",
+      "name": "plugin_first_update",
+      "transport": "UDP plugin",
+      "direction": "server-to-plugin",
+      "status": "partial",
+      "layout": "outbound first-update notification; complete layout unresolved",
+      "evidence": "main.udpOnClientFirstUpdate"
+    },
+    {
+      "id": "0x3C",
+      "name": "plugin_error",
+      "transport": "UDP plugin",
+      "direction": "server-to-plugin",
+      "status": "partial",
+      "layout": "outbound error; complete layout unresolved",
+      "evidence": "main.udpSendError"
+    }
+  ]
+}
