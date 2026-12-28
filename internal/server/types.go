@@ -24,9 +24,11 @@ type Car struct {
 	Ballast           float32
 	Restrictor        float32
 	Connected         bool
+	Conn              *TCPClient
 	Ready             bool
 	UDPAddr           string
 	LastUpdate        protocol.CarUpdate
+	PluginLastUpdate  time.Time
 	LastSeen          time.Time
 	Ping              int64
 	TimeOffset        int64
@@ -61,6 +63,7 @@ type Session struct {
 	Type        byte
 	Time        uint16
 	Laps        uint16
+	WaitTime    uint16
 	DynamicGrip float32
 	TimeDelta   int64
 	Grid        []byte
@@ -69,33 +72,41 @@ type Session struct {
 // TCPClient is a connected TCP stream. Send receives an unpacketized ACP
 // payload and is responsible for adding the TCP length prefix when necessary.
 type TCPClient struct {
-	GUID   string
-	Car    *Car
-	Pickup bool
-	Admin  bool
-	Send   func([]byte) error
-	sendMu sync.Mutex
+	GUID          string
+	Car           *Car
+	Pickup        bool
+	Admin         bool
+	HandshakeDone bool
+	Send          func([]byte) error
+	Close         func() error
+	sendMu        sync.Mutex
 }
 
 // Server owns the mutable state shared by TCP, UDP, and HTTP handlers.
 type Server struct {
-	mu               sync.RWMutex
-	cfg              config.Config
-	entries          []config.Entry
-	cars             map[string]*Car
-	clients          map[*TCPClient]struct{}
-	sessions         []Session
-	currentSession   int
-	startedAt        time.Time
-	sessionStarted   time.Time
-	realtimeInterval uint16
-	udpSender        func(*net.UDPAddr, []byte) error
-	logger           *log.Logger
-	randomSeed       uint32
-	dynamicGrip      float32
-	weather          WeatherState
-	drsZones         []protocol.DRSZone
-	initialStateSent map[*TCPClient]struct{}
+	mu                  sync.RWMutex
+	cfg                 config.Config
+	entries             []config.Entry
+	cars                map[string]*Car
+	clients             map[*TCPClient]struct{}
+	sessions            []Session
+	currentSession      int
+	startedAt           time.Time
+	sessionStarted      time.Time
+	realtimeInterval    uint16
+	udpSender           func(*net.UDPAddr, []byte) error
+	pluginSender        func(*net.UDPAddr, []byte) error
+	pluginHelloPending  bool
+	blacklist           map[string]struct{}
+	blacklistOrder      []string
+	blacklistPath       string
+	connectionInProcess int
+	logger              *log.Logger
+	randomSeed          uint32
+	dynamicGrip         float32
+	weather             WeatherState
+	drsZones            []protocol.DRSZone
+	initialStateSent    map[*TCPClient]struct{}
 }
 
 func New(cfg config.Config, entries []config.Entry) *Server {
@@ -106,6 +117,8 @@ func New(cfg config.Config, entries []config.Entry) *Server {
 		cars:             make(map[string]*Car),
 		clients:          make(map[*TCPClient]struct{}),
 		initialStateSent: make(map[*TCPClient]struct{}),
+		blacklist:        make(map[string]struct{}),
+		blacklistPath:    "blacklist.txt",
 		logger:           log.New(io.Discard, "", 0),
 		startedAt:        now,
 	}
@@ -132,6 +145,7 @@ func New(cfg config.Config, entries []config.Entry) *Server {
 			P2PCount:   0xFFFF,
 		}
 	}
+	s.loadBlacklist()
 	return s
 }
 
@@ -158,11 +172,12 @@ func makeSessions(configured map[string]config.SessionConfig) []Session {
 			continue
 		}
 		sessions = append(sessions, Session{
-			Name:  cfg.Name,
-			Index: byte(len(sessions)),
-			Type:  byte(len(sessions)),
-			Time:  uint16(clampInt(cfg.Time, 0, 65535)),
-			Laps:  uint16(clampInt(cfg.Laps, 0, 65535)),
+			Name:     cfg.Name,
+			Index:    byte(len(sessions)),
+			Type:     byte(len(sessions)),
+			Time:     uint16(clampInt(cfg.Time, 0, 65535)),
+			Laps:     uint16(clampInt(cfg.Laps, 0, 65535)),
+			WaitTime: uint16(pluginWaitTimeMilliseconds(cfg.WaitTime)),
 		})
 	}
 	if len(sessions) == 0 {
@@ -223,9 +238,7 @@ func (s *Server) CurrentSession() Session {
 }
 
 func (s *Server) CarByGUID(guid string) *Car {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.cars[guid]
+	return s.findCarByDriverGUID(guid)
 }
 
 func (s *Server) Cars() []*Car {
@@ -254,6 +267,9 @@ func (s *Server) ConnectedCarCount() int {
 func (s *Server) RegisterClient(client *TCPClient) {
 	s.mu.Lock()
 	s.clients[client] = struct{}{}
+	if client.Car != nil {
+		client.Car.Conn = client
+	}
 	s.mu.Unlock()
 }
 
@@ -261,17 +277,31 @@ func (s *Server) UnregisterClient(client *TCPClient) {
 	s.mu.Lock()
 	delete(s.clients, client)
 	delete(s.initialStateSent, client)
+	wasConnected := false
 	if client.Car != nil {
+		if client.Car.Conn == client {
+			client.Car.Conn = nil
+		}
+		wasConnected = client.Car.Connected
 		client.Car.Connected = false
 		client.Car.PingStarted = false
 		client.Car.NextPing = time.Time{}
 	}
 	s.mu.Unlock()
+	if wasConnected {
+		s.sendPluginConnection(pluginConnectionClose, client.Car)
+	}
 }
 
 func (s *Server) SetUDPSender(sender func(*net.UDPAddr, []byte) error) {
 	s.mu.Lock()
 	s.udpSender = sender
+	s.mu.Unlock()
+}
+
+func (s *Server) SetPluginSender(sender func(*net.UDPAddr, []byte) error) {
+	s.mu.Lock()
+	s.pluginSender = sender
 	s.mu.Unlock()
 }
 

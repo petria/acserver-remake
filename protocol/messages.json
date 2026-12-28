@@ -391,6 +391,15 @@
       "evidence": "x64 onMessageTCP"
     },
     {
+      "id": "0x32",
+      "name": "plugin_new_session",
+      "transport": "UDP plugin",
+      "direction": "server-to-plugin",
+      "status": "implemented",
+      "layout": "uint8 version, uint8 sessionIndex, uint8 currentSessionIndex, uint8 sessionCount, wideString serverName, ascii track, ascii trackConfig, ascii sessionName, uint8 sessionType, uint16 sessionTimeMinutes, uint16 laps, uint16 waitTimeMS, uint8 ambientTemp, uint8 roadTemp, ascii weather, int32 elapsedMS",
+      "evidence": "original acServer loopback plugin capture and Stracker acplugins4python"
+    },
+    {
       "id": "0x38",
       "name": "plugin_version",
       "transport": "UDP plugin",
@@ -401,11 +410,11 @@
     },
     {
       "id": "0xC9",
-      "name": "plugin_car_information",
+      "name": "plugin_get_car_info",
       "transport": "UDP plugin",
       "direction": "bidirectional",
-      "status": "partial",
-      "layout": "uint8 sessionID and wide string; response type 0x36",
+      "status": "implemented",
+      "layout": "uint8 carId; response type 0x36",
       "evidence": "main.udpOnMessage"
     },
     {
@@ -413,8 +422,8 @@
       "name": "plugin_chat_to_car",
       "transport": "UDP plugin",
       "direction": "plugin-to-server",
-      "status": "partial",
-      "layout": "uint8 sessionID and wide string",
+      "status": "implemented",
+      "layout": "uint8 carId and wide string message; sends a 0x47 chat packet to that car",
       "evidence": "main.udpOnMessage"
     },
     {
@@ -422,17 +431,17 @@
       "name": "plugin_broadcast_chat",
       "transport": "UDP plugin",
       "direction": "plugin-to-server",
-      "status": "partial",
+      "status": "implemented",
       "layout": "wide string",
       "evidence": "main.udpOnMessage"
     },
     {
       "id": "0xCC",
-      "name": "plugin_session_index",
+      "name": "plugin_get_session_info",
       "transport": "UDP plugin",
       "direction": "plugin-to-server",
-      "status": "partial",
-      "layout": "int16 session index; -1 selects current session",
+      "status": "implemented",
+      "layout": "int16 session index; -1 selects current session; response type 0x3B and does not change the active session",
       "evidence": "main.udpOnMessage"
     },
     {
@@ -440,8 +449,8 @@
       "name": "plugin_set_session_info",
       "transport": "UDP plugin",
       "direction": "plugin-to-server",
-      "status": "partial",
-      "layout": "unresolved",
+      "status": "implemented",
+      "layout": "uint8 sessionIndex, wideString sessionName, uint8 sessionType, uint32 laps, uint32 timeMinutes, uint32 waitSeconds; response type 0x3B",
       "evidence": "main.udpOnSetSessionInfo"
     },
     {
@@ -449,8 +458,8 @@
       "name": "plugin_kick_user",
       "transport": "UDP plugin",
       "direction": "plugin-to-server",
-      "status": "partial",
-      "layout": "unresolved",
+      "status": "implemented",
+      "layout": "uint8 carId; closes the associated TCP client and emits 0x34",
       "evidence": "main.udpOnKickUser"
     },
     {
@@ -458,7 +467,7 @@
       "name": "plugin_next_session",
       "transport": "UDP plugin",
       "direction": "plugin-to-server",
-      "status": "partial",
+      "status": "implemented",
       "layout": "no payload established",
       "evidence": "main.udpOnMessage"
     },
@@ -467,7 +476,7 @@
       "name": "plugin_restart_session",
       "transport": "UDP plugin",
       "direction": "plugin-to-server",
-      "status": "partial",
+      "status": "implemented",
       "layout": "no payload established",
       "evidence": "main.udpOnMessage"
     },
@@ -485,8 +494,8 @@
       "name": "plugin_new_connection",
       "transport": "UDP plugin",
       "direction": "server-to-plugin",
-      "status": "partial",
-      "layout": "outbound connection information; complete layout unresolved",
+      "status": "implemented",
+      "layout": "wideString driverName, wideString driverGuid, uint8 carId, ascii carModel, ascii carSkin",
       "evidence": "main.udpSendNewConnection"
     },
     {
@@ -494,8 +503,8 @@
       "name": "plugin_connection_closed",
       "transport": "UDP plugin",
       "direction": "server-to-plugin",
-      "status": "partial",
-      "layout": "outbound connection-closed information; complete layout unresolved",
+      "status": "implemented",
+      "layout": "wideString driverName, wideString driverGuid, uint8 carId, ascii carModel, ascii carSkin",
       "evidence": "main.udpSendConnectionClosed"
     },
     {
@@ -503,8 +512,8 @@
       "name": "plugin_realtime_position",
       "transport": "UDP plugin",
       "direction": "server-to-plugin",
-      "status": "partial",
-      "layout": "outbound realtime position update; complete layout unresolved",
+      "status": "implemented",
+      "layout": "uint8 carId, Vec3f worldPos, Vec3f velocity, uint8 gear, uint16 engineRPM, float32 normalizedSplinePos",
       "evidence": "main.udpStepPlugin"
     },
     {
@@ -512,8 +521,8 @@
       "name": "plugin_car_information_response",
       "transport": "UDP plugin",
       "direction": "server-to-plugin",
-      "status": "partial",
-      "layout": "outbound car information; complete layout unresolved",
+      "status": "implemented",
+      "layout": "uint8 carId, bool isConnected, wideString carModel, wideString carSkin, wideString driverName, wideString driverTeam, wideString driverGuid",
       "evidence": "main.udpOnMessage"
     },
     {
@@ -521,8 +530,8 @@
       "name": "plugin_chat",
       "transport": "UDP plugin",
       "direction": "server-to-plugin",
-      "status": "partial",
-      "layout": "outbound chat; complete layout unresolved",
+      "status": "implemented",
+      "layout": "uint8 carId, wideString message",
       "evidence": "main.udpOnMessage"
     },
     {
@@ -530,9 +539,18 @@
       "name": "plugin_first_update",
       "transport": "UDP plugin",
       "direction": "server-to-plugin",
-      "status": "partial",
-      "layout": "outbound first-update notification; complete layout unresolved",
+      "status": "implemented",
+      "layout": "uint8 carId",
       "evidence": "main.udpOnClientFirstUpdate"
+    },
+    {
+      "id": "0x3B",
+      "name": "plugin_session_info",
+      "transport": "UDP plugin",
+      "direction": "server-to-plugin",
+      "status": "implemented",
+      "layout": "uint8 version, uint8 sessionIndex, uint8 currentSessionIndex, uint8 sessionCount, wideString serverName, ascii track, ascii trackConfig, ascii sessionName, uint8 sessionType, uint16 sessionTimeMinutes, uint16 laps, uint16 waitTimeMS, uint8 ambientTemp, uint8 roadTemp, ascii weather, int32 elapsedMS",
+      "evidence": "original acServer loopback plugin capture and Stracker acplugins4python"
     },
     {
       "id": "0x3C",

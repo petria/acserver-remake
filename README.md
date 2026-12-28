@@ -18,8 +18,8 @@ client or an original server process.
 To inspect function and statement coverage:
 
 ```sh
-go test -coverprofile=/tmp/ac-remake-cover.out ./...
-go tool cover -func=/tmp/ac-remake-cover.out
+go test -count=1 -coverpkg=./... -coverprofile=/tmp/ac-remake-cover-all.out ./...
+go tool cover -func=/tmp/ac-remake-cover-all.out
 ```
 
 ## Run locally
@@ -44,3 +44,40 @@ When `REGISTER_TO_LOBBY=1`, startup also sends lobby registration and periodic p
 - `COVERAGE.md` lists implemented and unresolved behavior.
 
 The original Windows x64 client was used only for static analysis. No live client validation is included in this module.
+
+## ACP test client
+
+The reusable network client and scenario runner are in `internal/testutil/acp`.
+They use synthetic identifiers and dummy credentials. Sanitized wire fixtures
+are in `internal/testutil/acp/testdata/fixtures.json`.
+
+Run the real-socket remake scenarios with:
+
+```sh
+go test -count=1 ./internal/server -run '^TestACPScenarios$'
+```
+
+Run the same scenarios against an already running remake server:
+
+```sh
+export ACP_LIVE_TCP=127.0.0.1:29600
+export ACP_LIVE_UDP=29600
+go test -count=1 -v ./internal/testutil/acp -run '^TestLiveServerScenarios$'
+```
+
+The live test is skipped unless both address variables are set. It uses synthetic
+identifiers and the dummy admin password `test-admin`.
+
+Run the optional original-versus-remake differential test with:
+
+```sh
+export AC_ORIGINAL_BINARY=/path/to/acServer
+export AC_REMAKE_BINARY=/path/to/acserver
+export AC_TEST_CONFIG=/path/to/server_cfg.ini
+export AC_TEST_ENTRY_LIST=/path/to/entry_list.ini
+go test -count=1 ./internal/server -run '^TestACPDifferential$'
+```
+
+The differential runner starts fresh processes for each scenario and writes a
+sanitized JSON report to `test-results/acp-differential.json`. Set
+`AC_TEST_REPORT` to choose another path. Generated reports are ignored by Git.

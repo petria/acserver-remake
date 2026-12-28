@@ -71,7 +71,7 @@ func (s *Server) HandlePluginUDPPacket(addr *net.UDPAddr, data []byte) ([][]byte
 		if err := packet.Finish(); err != nil {
 			return nil, err
 		}
-		return nil, s.SetSessionIndex(index)
+		return s.pluginSessionInfoResponses(index)
 	case 0xCF:
 		if err := packet.Finish(); err != nil {
 			return nil, err
@@ -106,9 +106,71 @@ func (s *Server) HandlePluginUDPPacket(addr *net.UDPAddr, data []byte) ([][]byte
 		if err := packet.Finish(); err != nil {
 			return nil, err
 		}
-		return nil, s.onPluginAdminCommand(text)
-	case 0xC9, 0xCA, 0xCD, 0xCE:
-		return nil, ErrPartialMessage
+		return s.pluginAdminCommandResponses(text)
+	case 0xC9:
+		carID, err := packet.Reader.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		if err := packet.Finish(); err != nil {
+			return nil, err
+		}
+		response, err := s.pluginCarInfoResponse(carID)
+		if err != nil {
+			return nil, err
+		}
+		return [][]byte{response}, nil
+	case 0xCA:
+		carID, err := packet.Reader.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		text, err := packet.Reader.ReadStringW()
+		if err != nil {
+			return nil, err
+		}
+		if err := packet.Finish(); err != nil {
+			return nil, err
+		}
+		return nil, s.sendPluginChatToCar(carID, text)
+	case 0xCD:
+		index, err := packet.Reader.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		name, err := packet.Reader.ReadStringW()
+		if err != nil {
+			return nil, err
+		}
+		sessionType, err := packet.Reader.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		laps, err := packet.Reader.ReadUint32()
+		if err != nil {
+			return nil, err
+		}
+		timeValue, err := packet.Reader.ReadUint32()
+		if err != nil {
+			return nil, err
+		}
+		waitSeconds, err := packet.Reader.ReadUint32()
+		if err != nil {
+			return nil, err
+		}
+		if err := packet.Finish(); err != nil {
+			return nil, err
+		}
+		return s.setPluginSessionInfo(index, name, sessionType, laps, timeValue, waitSeconds)
+	case 0xCE:
+		carID, err := packet.Reader.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		if err := packet.Finish(); err != nil {
+			return nil, err
+		}
+		return nil, s.kickPluginCar(carID)
 	default:
 		return nil, fmt.Errorf("%w: plugin 0x%02X", ErrUnknownMessage, packet.ID)
 	}
@@ -120,7 +182,18 @@ func (s *Server) RealtimeInterval() uint16 {
 	return s.realtimeInterval
 }
 
+// StallSessionSwitch reports whether a new player connection is still being
+// established, which prevents session changes during that handshake.
+func (s *Server) StallSessionSwitch() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.connectionInProcess > 0
+}
+
 func (s *Server) NextSession() {
+	if s.StallSessionSwitch() {
+		return
+	}
 	s.mu.Lock()
 	if len(s.sessions) == 0 {
 		s.mu.Unlock()
@@ -133,9 +206,13 @@ func (s *Server) NextSession() {
 	}
 	s.mu.Unlock()
 	s.broadcastCurrentSession()
+	s.sendPluginNewSession()
 }
 
 func (s *Server) RestartSession() {
+	if s.StallSessionSwitch() {
+		return
+	}
 	s.mu.Lock()
 	s.sessionStarted = time.Now()
 	for _, car := range s.cars {
@@ -147,6 +224,7 @@ func (s *Server) RestartSession() {
 	}
 	s.mu.Unlock()
 	s.broadcastCurrentSession()
+	s.sendPluginNewSession()
 }
 
 func (s *Server) SetSessionIndex(index int16) error {
@@ -166,11 +244,50 @@ func (s *Server) SetSessionIndex(index int16) error {
 	}
 	s.mu.Unlock()
 	s.broadcastCurrentSession()
+	s.sendPluginNewSession()
 	return nil
+}
+
+func (s *Server) setPluginSessionInfo(index byte, name string, sessionType byte, laps, timeValue, waitSeconds uint32) ([][]byte, error) {
+	if sessionType == 0 || sessionType > 5 {
+		return nil, fmt.Errorf("server: plugin session type %d is out of range", sessionType)
+	}
+	s.mu.Lock()
+	if int(index) >= len(s.sessions) {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("server: session index %d is out of range", index)
+	}
+	session := &s.sessions[index]
+	session.Name = name
+	session.Type = sessionType - 1
+	session.Laps = pluginUint16(laps)
+	session.Time = pluginUint16(timeValue)
+	session.WaitTime = pluginWaitTimeMillisecondsUint32(waitSeconds)
+	s.mu.Unlock()
+	packet, err := s.pluginSessionPacket(pluginSessionInfo, int(index))
+	if err != nil {
+		return nil, err
+	}
+	return [][]byte{packet}, nil
+}
+
+func pluginUint16(value uint32) uint16 {
+	if value > 65535 {
+		return 65535
+	}
+	return uint16(value)
 }
 
 // ServePluginUDP listens for plugin datagrams when a plugin address is configured.
 func (s *Server) ServePluginUDP(ctx context.Context, conn *net.UDPConn) error {
+	s.SetPluginSender(func(addr *net.UDPAddr, packet []byte) error {
+		_, err := conn.WriteToUDP(packet, addr)
+		return err
+	})
+	defer s.SetPluginSender(nil)
+	s.mu.Lock()
+	s.pluginHelloPending = true
+	s.mu.Unlock()
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -189,6 +306,13 @@ func (s *Server) ServePluginUDP(ctx context.Context, conn *net.UDPConn) error {
 			}
 			return err
 		}
+		s.mu.Lock()
+		helloPending := s.pluginHelloPending
+		s.pluginHelloPending = false
+		s.mu.Unlock()
+		if helloPending && n > 0 && buffer[0] != 0x38 {
+			s.sendPluginInitialState()
+		}
 		responses, err := s.HandlePluginUDPPacket(addr, buffer[:n])
 		if err != nil {
 			s.logError("plugin message", err)
@@ -198,6 +322,9 @@ func (s *Server) ServePluginUDP(ctx context.Context, conn *net.UDPConn) error {
 			if _, err := conn.WriteToUDP(response, addr); err != nil {
 				s.logError("plugin response", err)
 			}
+		}
+		if helloPending && n > 0 && buffer[0] == 0x38 && err == nil {
+			s.sendPluginNewSession()
 		}
 	}
 }

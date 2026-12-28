@@ -10,6 +10,7 @@ const (
 	MsgVersionMismatch    = 0x42
 	MsgHandshake          = 0x3E
 	MsgChat               = 0x47
+	MsgKick               = 0x68
 	MsgCarUpdate          = 0x46
 	MsgCarReady           = 0x4C
 	MsgSessionRequest     = 0x4F

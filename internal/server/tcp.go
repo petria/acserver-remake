@@ -44,6 +44,7 @@ func (s *Server) serveTCPConn(conn net.Conn) {
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		return writeFull(conn, frame)
 	}
+	client.Close = func() error { return conn.Close() }
 	s.RegisterClient(client)
 	defer func() {
 		s.UnregisterClient(client)

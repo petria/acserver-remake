@@ -122,6 +122,24 @@ func TestConnectionRequestErrors(t *testing.T) {
 	}
 }
 
+func TestUDPReadyCompletesHandshake(t *testing.T) {
+	s := New(config.DefaultConfig(), []config.Entry{{Index: 0, GUID: "guid-a"}})
+	car := s.CarByGUID("guid-a")
+	client := &TCPClient{Car: car}
+	s.RegisterClient(client)
+	addr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 12000}
+	car.UDPAddr = addr.String()
+	if client.HandshakeDone {
+		t.Fatal("handshake completed before UDP ready")
+	}
+	if _, err := s.HandleUDPPacket(addr, []byte{protocol.MsgCarReady}); err != nil {
+		t.Fatal(err)
+	}
+	if !client.HandshakeDone {
+		t.Fatal("UDP ready did not complete the handshake")
+	}
+}
+
 func TestUDPDispatchValidation(t *testing.T) {
 	addr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 12000}
 	s := New(config.DefaultConfig(), []config.Entry{{Index: 0, GUID: "guid-a"}})

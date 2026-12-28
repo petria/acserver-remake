@@ -16,12 +16,13 @@ func TestAdminLoginAndCommandErrors(t *testing.T) {
 		"PRACTICE": {Name: "Practice", Time: 10},
 		"RACE":     {Name: "Race", Laps: 2},
 	}
-	s := New(cfg, nil)
+	s := New(cfg, []config.Entry{{Index: 0, GUID: "guid-a"}})
 	var sent [][]byte
-	client := &TCPClient{Car: &Car{}, Send: func(packet []byte) error {
+	client := &TCPClient{Car: s.cars["guid-a"], Send: func(packet []byte) error {
 		sent = append(sent, append([]byte(nil), packet...))
 		return nil
 	}}
+	s.RegisterClient(client)
 	chat := func(text string) []byte {
 		packet, err := protocol.MarshalChatMessage(&protocol.ChatMessage{SessionID: 0, Text: text})
 		if err != nil {
@@ -43,7 +44,7 @@ func TestAdminLoginAndCommandErrors(t *testing.T) {
 	if response, implemented := s.executeAdminCommand("/next_session"); !implemented || response != nextSessionResponse {
 		t.Fatalf("next session response = %q, %t", response, implemented)
 	}
-	if response, implemented := s.executeAdminCommand("/unknown"); implemented || response != notImplementedResponse {
+	if response, implemented := s.executeAdminCommand("/unknown"); implemented || response != "Command:/unknown not recognized" {
 		t.Fatalf("unknown command response = %q, %t", response, implemented)
 	}
 	if err := s.onPluginAdminCommand("/unknown"); !errors.Is(err, ErrPartialMessage) {
@@ -53,15 +54,15 @@ func TestAdminLoginAndCommandErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	disabled := New(config.DefaultConfig(), nil)
+	disabled := New(config.DefaultConfig(), []config.Entry{{Index: 0, GUID: "guid-a"}})
 	if err := disabled.HandleTCPMessage(client, chat("/admin secret")); err != nil {
 		t.Fatal(err)
 	}
 	if len(sent) == 0 {
 		t.Fatal("disabled admin login did not respond")
 	}
-	unauthorized := &TCPClient{Car: &Car{}, Send: func([]byte) error { return nil }}
-	if err := s.HandleTCPMessage(unauthorized, chat("/restart_session")); err != nil {
+	client.Admin = false
+	if err := s.HandleTCPMessage(client, chat("/restart_session")); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.sendServerChat(&TCPClient{Send: func([]byte) error { return errors.New("send failed") }}, "test"); err == nil {
@@ -124,8 +125,8 @@ func TestPluginCommandValidation(t *testing.T) {
 	}
 
 	for _, id := range []byte{0xC9, 0xCA, 0xCD, 0xCE} {
-		if _, err := s.HandlePluginUDPPacket(addr, []byte{id}); !errors.Is(err, ErrPartialMessage) {
-			t.Fatalf("plugin message %x error = %v", id, err)
+		if _, err := s.HandlePluginUDPPacket(addr, []byte{id}); err == nil {
+			t.Fatalf("plugin message %x accepted a truncated packet", id)
 		}
 	}
 	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xFF}); !errors.Is(err, ErrUnknownMessage) {
@@ -159,8 +160,24 @@ func TestPluginCommandValidation(t *testing.T) {
 	writer := protocol.NewWriter()
 	_ = writer.WriteByte(0xD1)
 	_ = writer.WriteStringW("/unknown")
-	if _, err := s.HandlePluginUDPPacket(addr, writer.Bytes()); !errors.Is(err, ErrPartialMessage) {
-		t.Fatalf("unknown plugin admin error = %v", err)
+	responses, err := s.HandlePluginUDPPacket(addr, writer.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(responses) != 1 {
+		t.Fatalf("unknown plugin responses = %d, want 1", len(responses))
+	}
+	r := pluginPacketReader(t, responses[0], 0x3C)
+	message, err := r.ReadStringW()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ADMIN COMMAND ERROR:Command:/unknown not recognized on call [/unknown]"
+	if message != want {
+		t.Fatalf("unknown plugin message = %q, want %q", message, want)
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatal(err)
 	}
 
 	empty := New(config.DefaultConfig(), nil)

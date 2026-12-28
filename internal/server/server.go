@@ -123,6 +123,22 @@ func (s *Server) HandleTCPMessage(client *TCPClient, payload []byte) error {
 	if packet.ID == protocol.MsgConnectionRequest {
 		return s.handleConnectionRequest(client, packet)
 	}
+	if packet.ID == protocol.MsgChat {
+		msg, err := protocol.ReadChatMessage(packet.Reader)
+		if err != nil {
+			if client == nil || client.Car == nil {
+				return ErrNotConnected
+			}
+			return err
+		}
+		if err := packet.Finish(); err != nil {
+			if client == nil || client.Car == nil {
+				return ErrNotConnected
+			}
+			return err
+		}
+		return s.handleChatMessage(client, msg, payload)
+	}
 	if client.Car == nil {
 		return ErrNotConnected
 	}
@@ -136,15 +152,6 @@ func (s *Server) HandleTCPMessage(client *TCPClient, payload []byte) error {
 			return err
 		}
 		return s.sendCarList(client, start)
-	case protocol.MsgChat:
-		msg, err := protocol.ReadChatMessage(packet.Reader)
-		if err != nil {
-			return err
-		}
-		if err := packet.Finish(); err != nil {
-			return err
-		}
-		return s.handleChatMessage(client, msg, payload)
 	case protocol.MsgSectorSplit:
 		msg, err := protocol.ReadSectorSplitClient(packet.Reader)
 		if err != nil {
@@ -214,7 +221,13 @@ func (s *Server) HandleTCPMessage(client *TCPClient, payload []byte) error {
 		client.Car.Ready = true
 		return packet.Finish()
 	case 0x43:
+		s.mu.Lock()
+		wasConnected := client.Car.Connected
 		client.Car.Connected = false
+		s.mu.Unlock()
+		if wasConnected {
+			s.sendPluginConnection(pluginConnectionClose, client.Car)
+		}
 		return packet.Finish()
 	case 0x3B, 0x49, 0x56, 0x64, 0x65, 0x66, 0x82:
 		return ErrPartialMessage
@@ -238,9 +251,30 @@ func (s *Server) handleConnectionRequest(client *TCPClient, packet *protocol.Pac
 		w.WriteUint16(protocol.ProtocolVersion)
 		return sendTCP(client, w.Bytes())
 	}
+	if s.isGuidBlacklisted(req.GUID) {
+		return ErrCarNotFound
+	}
 	s.mu.Lock()
-	car := s.cars[req.GUID]
+	s.connectionInProcess++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.connectionInProcess--
+		s.mu.Unlock()
+	}()
+
+	s.mu.Lock()
+	car := s.findCarByDriverGUIDLocked(req.GUID)
 	created := false
+	reusedKicked := false
+	if car == nil {
+		if candidate := s.cars[req.GUID]; candidate != nil && candidate.GUID == kickedGUIDMarker {
+			candidate.GUID = req.GUID
+			candidate.Connected = false
+			car = candidate
+			reusedKicked = true
+		}
+	}
 	if car == nil && req.Pickup {
 		if len(s.cars) >= s.cfg.MaxClients {
 			s.mu.Unlock()
@@ -267,13 +301,22 @@ func (s *Server) handleConnectionRequest(client *TCPClient, packet *protocol.Pac
 	if car == nil {
 		return ErrCarNotFound
 	}
+	s.mu.Lock()
+	if client.Car != nil && client.Car != car && client.Car.Conn == client {
+		client.Car.Conn = nil
+	}
 	client.GUID = req.GUID
 	client.Car = car
 	client.Pickup = req.Pickup
-	s.mu.Lock()
+	client.HandshakeDone = false
+	car.Conn = client
 	resetConnectionTiming(car)
+	wasConnected := car.Connected
 	car.Connected = true
 	s.mu.Unlock()
+	if created || reusedKicked || !wasConnected {
+		s.sendPluginConnection(pluginNewConnection, car)
+	}
 	if created || client.Pickup || s.CurrentSession().Type != 0 {
 		return s.sendHandshake(client)
 	}
@@ -376,6 +419,9 @@ func (s *Server) HandleUDPPacket(addr *net.UDPAddr, data []byte) ([][]byte, erro
 		car.LastUpdate = *msg
 		car.LastSeen = now
 		car.Connected = true
+		if car.Conn != nil {
+			car.Conn.HandshakeDone = true
+		}
 		firstPing := !car.PingStarted
 		if firstPing {
 			car.PingStarted = true
@@ -389,6 +435,10 @@ func (s *Server) HandleUDPPacket(addr *net.UDPAddr, data []byte) ([][]byte, erro
 		}
 		s.broadcastUDP(data, addr.String())
 		if firstPing {
+			s.sendPluginClientLoaded(car)
+		}
+		s.sendPluginCarUpdate(car)
+		if firstPing {
 			response, err := s.makePingPacket(car)
 			if err != nil {
 				return nil, err
@@ -399,6 +449,9 @@ func (s *Server) HandleUDPPacket(addr *net.UDPAddr, data []byte) ([][]byte, erro
 	case protocol.MsgCarReady:
 		s.mu.Lock()
 		car.Ready = true
+		if car.Conn != nil {
+			car.Conn.HandshakeDone = true
+		}
 		s.mu.Unlock()
 		return nil, packet.Finish()
 	case protocol.MsgSessionRequest:

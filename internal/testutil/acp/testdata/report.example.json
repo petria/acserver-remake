@@ -1,0 +1,34 @@
+[
+  {
+    "scenario": "join",
+    "original": {
+      "scenario": "join",
+      "events": [
+        {
+          "client": 0,
+          "sequence": 0,
+          "direction": "client-to-server",
+          "transport": "TCP",
+          "id": 61,
+          "length": 95,
+          "payload": "fa64f59964307370d979eb01394c1185d75fd5a0dd28f4c81e9eb14f8668fc5f"
+        }
+      ]
+    },
+    "remake": {
+      "scenario": "join",
+      "events": [
+        {
+          "client": 0,
+          "sequence": 0,
+          "direction": "client-to-server",
+          "transport": "TCP",
+          "id": 61,
+          "length": 95,
+          "payload": "fa64f59964307370d979eb01394c1185d75fd5a0dd28f4c81e9eb14f8668fc5f"
+        }
+      ]
+    },
+    "differences": []
+  }
+]

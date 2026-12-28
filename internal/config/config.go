@@ -97,6 +97,7 @@ type Config struct {
 	SunAngle              float32
 	Password              string
 	AdminPassword         string
+	MaxBallastKG          float32
 	UDPPort               int
 	TCPPort               int
 	HTTPPort              int
@@ -106,6 +107,7 @@ type Config struct {
 	ClientSendIntervalHz  int
 	RaceOverTime          int
 	KickQuorum            int
+	BlacklistMode         int
 	VotingQuorum          int
 	VoteDuration          int
 	RegisterToLobby       bool
@@ -128,6 +130,7 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		Name:                 "AC_Server",
+		MaxBallastKG:         100,
 		UDPPort:              9600,
 		TCPPort:              9600,
 		HTTPPort:             8081,
@@ -175,6 +178,9 @@ func Parse(doc *Document) (Config, error) {
 	if cfg.SunAngle, err = floatValue(doc, "SERVER", "SUN_ANGLE", cfg.SunAngle); err != nil {
 		return Config{}, err
 	}
+	if cfg.MaxBallastKG, err = floatValue(doc, "SERVER", "MAX_BALLAST_KG", cfg.MaxBallastKG); err != nil {
+		return Config{}, err
+	}
 	intFields := []struct {
 		key         string
 		destination *int
@@ -186,6 +192,7 @@ func Parse(doc *Document) (Config, error) {
 		{"CLIENT_SEND_INTERVAL_HZ", &cfg.ClientSendIntervalHz},
 		{"RACE_OVER_TIME", &cfg.RaceOverTime},
 		{"KICK_QUORUM", &cfg.KickQuorum},
+		{"BLACKLIST_MODE", &cfg.BlacklistMode},
 		{"VOTING_QUORUM", &cfg.VotingQuorum},
 		{"VOTE_DURATION", &cfg.VoteDuration},
 		{"MAX_CLIENTS", &cfg.MaxClients},

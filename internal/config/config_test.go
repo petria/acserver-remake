@@ -17,7 +17,9 @@ PICKUP_MODE_ENABLED=yes
 LOOP_MODE=0
 REGISTER_TO_LOBBY=1
 MAX_CLIENTS=12
+BLACKLIST_MODE=1
 SUN_ANGLE=48.5
+MAX_BALLAST_KG=75.5
 PASSWORD=secret
 
 [RACE]
@@ -40,7 +42,7 @@ NAME=not a session
 	if cfg.Name != "Test Server" || cfg.UDPPort != 9601 || cfg.TCPPort != 9602 || cfg.HTTPPort != 8082 {
 		t.Fatalf("config = %#v", cfg)
 	}
-	if !cfg.PickupModeEnabled || cfg.LoopMode || !cfg.RegisterToLobby || cfg.MaxClients != 12 || cfg.SunAngle != 48.5 {
+	if !cfg.PickupModeEnabled || cfg.LoopMode || !cfg.RegisterToLobby || cfg.MaxClients != 12 || cfg.BlacklistMode != 1 || cfg.SunAngle != 48.5 || cfg.MaxBallastKG != 75.5 {
 		t.Fatalf("config values = %#v", cfg)
 	}
 	if cfg.Password != "secret" {
@@ -64,6 +66,13 @@ func TestParseRejectsMalformedINI(t *testing.T) {
 	}
 	if _, err := Parse(doc); err == nil {
 		t.Fatal("expected invalid integer error")
+	}
+	doc, err = ParseINI(strings.NewReader("[SERVER]\nMAX_BALLAST_KG=many"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(doc); err == nil {
+		t.Fatal("expected invalid ballast limit error")
 	}
 }
 

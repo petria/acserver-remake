@@ -196,6 +196,65 @@ func TestLoopbackACPChatAndAdminRestart(t *testing.T) {
 	}
 }
 
+func TestLoopbackAdminLoginRequiresConnectionRequest(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.AdminPassword = "secret"
+	s := New(cfg, []config.Entry{{Index: 0, GUID: "guid-a", Model: "car_a", DriverName: "Player"}})
+	network := startLoopbackTestServer(t, s)
+	client := newLoopbackACPClient(t, network.tcpAddr)
+
+	login, err := protocol.MarshalChatMessage(&protocol.ChatMessage{SessionID: 0, Text: "/admin secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.sendTCP(login)
+	if err := client.tcp.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		payload, err := protocol.ReadTCPFrame(client.tcp)
+		if err != nil {
+			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				break
+			}
+			t.Fatalf("read before connection request: %v", err)
+		}
+		if text := readLoopbackChat(t, payload); text == adminLoginResponse {
+			t.Fatal("admin login succeeded before a connection request")
+		}
+	}
+
+	request, err := protocol.MarshalConnectionRequest(&protocol.ConnectionRequest{
+		ClientVersion: protocol.ProtocolVersion,
+		GUID:          "guid-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.sendTCP(request)
+	if response := client.readTCP(); len(response) == 0 {
+		t.Fatal("empty connection response")
+	}
+
+	restart, err := protocol.MarshalChatMessage(&protocol.ChatMessage{SessionID: 0, Text: "/restart_session"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.sendTCP(restart)
+	if text := readLoopbackChat(t, client.readTCP()); text != notAdminResponse {
+		t.Fatalf("command after early login attempt = %q, want %q", text, notAdminResponse)
+	}
+
+	client.sendTCP(login)
+	if text := readLoopbackChat(t, client.readTCP()); text != adminLoginResponse {
+		t.Fatalf("admin login after connection request = %q, want %q", text, adminLoginResponse)
+	}
+	client.sendTCP(restart)
+	if response := client.readTCP(); len(response) == 0 || response[0] != protocol.MsgNewSession {
+		t.Fatalf("admin command response = %x, want new session packet", response)
+	}
+}
+
 func TestLoopbackPluginUDP(t *testing.T) {
 	source, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
 	if err != nil {
