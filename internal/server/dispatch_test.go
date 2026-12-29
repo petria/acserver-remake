@@ -13,7 +13,7 @@ func TestTCPDispatchValidation(t *testing.T) {
 	s := New(config.DefaultConfig(), []config.Entry{{Index: 0, GUID: "guid-a"}})
 	car := s.CarByGUID("guid-a")
 	client := &TCPClient{Car: car}
-	for _, id := range []byte{0x3B, 0x49, 0x56, 0x64, 0x65, 0x66, 0x82} {
+	for _, id := range []byte{0x3B, 0x82} {
 		if err := s.HandleTCPMessage(client, []byte{id}); !errors.Is(err, ErrPartialMessage) {
 			t.Fatalf("message %x error = %v", id, err)
 		}
@@ -35,8 +35,14 @@ func TestTCPDispatchValidation(t *testing.T) {
 		{0x44, 1},
 		{protocol.MsgMandatoryPit},
 		{protocol.MsgMandatoryPit, 1, 2},
+		{protocol.MsgDamage},
+		{protocol.MsgDamage, 1, 2},
 		{protocol.MsgTyreCompound},
 		{protocol.MsgTyreCompound, 4, 'a'},
+		{protocol.MsgVoteNextSession},
+		{protocol.MsgVoteRestartSession},
+		{protocol.MsgVoteKick},
+		{protocol.MsgVoteKick, 1},
 		{protocol.MsgCarReady, 1},
 		{0x43, 1},
 	} {
@@ -72,6 +78,8 @@ func TestTCPDispatchValidMessages(t *testing.T) {
 	if err := s.HandleTCPMessage(client, []byte{0x43}); err != nil || car.Connected {
 		t.Fatalf("car connected = %t, %v", car.Connected, err)
 	}
+	s.RegisterClient(client)
+	client.HandshakeDone = true
 	if err := s.HandleTCPMessage(client, []byte{protocol.MsgP2P, 0x34, 0x12, 0xAB}); err != nil {
 		t.Fatal(err)
 	}

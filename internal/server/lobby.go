@@ -72,7 +72,7 @@ func (c *LobbyClient) clientCount() int {
 
 func (c *LobbyClient) timeLeft() uint32 {
 	if c.server != nil {
-		return c.server.TimeLeft()
+		return c.server.TimeLeft() / 1000
 	}
 	return 0
 }
@@ -188,14 +188,14 @@ func lobbyTrackName(cfg config.Config) string {
 }
 
 func lobbyCars(cfg config.Config) string {
-	parts := strings.Split(cfg.Cars, ",")
-	cars := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if car := strings.Trim(part, " "); car != "" {
-			cars = append(cars, car)
-		}
-	}
-	return strings.Join(cars, ",")
+	return strings.Join(configuredCars(cfg), ",")
+}
+
+// configuredCars mirrors InitCfg's strings.Split(CARS, ";"). The lobby
+// representation joins those entries with commas, but commas in the INI value
+// are not a separator.
+func configuredCars(cfg config.Config) []string {
+	return strings.Split(cfg.Cars, ";")
 }
 
 func isTimedRace(cfg config.Config) bool {
@@ -210,7 +210,7 @@ func lobbySessionLists(cfg config.Config, sessions []Session) (string, string) {
 	sessionStrings := make([]string, 0, len(sessions))
 	durationStrings := make([]string, 0, len(sessions))
 	for _, session := range sessions {
-		sessionType := int(session.Index) + 1
+		sessionType := int(sessionWireType(session))
 		sessionStrings = append(sessionStrings, strconv.Itoa(sessionType))
 		duration := int64(session.Time) * 60
 		if sessionType == 3 && !timedRace {

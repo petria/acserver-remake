@@ -53,10 +53,10 @@ func (s *Server) broadcastCurrentSession() {
 		delta := sessionStart.Milliseconds() - timeOffsets[client]
 		packet, err := protocol.MarshalSessionInfo(&protocol.SessionInfo{
 			Name:        session.Name,
-			Index:       session.Index,
-			Type:        session.Type + 1,
-			Time:        session.Time,
-			Laps:        session.Laps,
+			Index:       byte(session.Index),
+			Type:        sessionWireType(session),
+			Time:        uint16(session.Time),
+			Laps:        uint16(session.Laps),
 			DynamicGrip: grip,
 			Grid:        append([]byte(nil), grid...),
 			TimeDelta:   delta,

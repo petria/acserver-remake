@@ -1,7 +1,6 @@
 package server
 
 import (
-	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,12 +12,16 @@ import (
 
 type carListCar struct {
 	sessionID   byte
+	guid        string
 	model       string
 	skin        string
 	name        string
 	team        string
 	nation      string
 	spectator   bool
+	connected   bool
+	ping        int64
+	tyre        string
 	ballast     float32
 	restrictor  float32
 	p2pCount    uint16
@@ -71,13 +74,17 @@ func rawBoolSetting(cfg config.Config, key string, fallback bool) bool {
 }
 
 func rawPercentSetting(cfg config.Config, key string) float32 {
+	return rawPercentSettingWithFallback(cfg, key, 1)
+}
+
+func rawPercentSettingWithFallback(cfg config.Config, key string, fallback float32) float32 {
 	value, ok := rawSetting(cfg, key)
 	if !ok || value == "" {
-		return 1
+		return fallback
 	}
 	parsed, err := strconv.ParseFloat(value, 32)
 	if err != nil {
-		return 1
+		return fallback
 	}
 	return float32(parsed / 100)
 }
@@ -85,6 +92,7 @@ func rawPercentSetting(cfg config.Config, key string) float32 {
 func carFromEntry(entry config.Entry) carListCar {
 	return carListCar{
 		sessionID:  byte(entry.Index),
+		guid:       entry.GUID,
 		model:      entry.Model,
 		skin:       entry.Skin,
 		name:       entry.DriverName,
@@ -100,12 +108,16 @@ func carFromEntry(entry config.Entry) carListCar {
 func carFromCar(car *Car) carListCar {
 	return carListCar{
 		sessionID:   car.SessionID,
+		guid:        car.GUID,
 		model:       car.Model,
 		skin:        car.Skin,
 		name:        car.Name,
 		team:        car.Team,
 		nation:      car.Nation,
 		spectator:   car.Spectator,
+		connected:   car.Conn != nil && car.Connected,
+		ping:        car.Ping,
+		tyre:        car.TyreCompound,
 		ballast:     car.Ballast,
 		restrictor:  car.Restrictor,
 		p2pCount:    car.P2PCount,
@@ -120,20 +132,26 @@ func carFromCar(car *Car) carListCar {
 // carListCars builds the session-indexed car list used by the 0x40 messages.
 // A pickup connection replaces the entry occupying its assigned session slot.
 func (s *Server) carListCars() []carListCar {
-	cfg := s.Config()
-	maxClients := cfg.MaxClients
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.carListCarsLocked()
+}
+
+// carListCarsLocked returns the same snapshot while the caller holds s.mu.
+func (s *Server) carListCarsLocked() []carListCar {
+	maxClients := s.cfg.MaxClients
 	if maxClients < 0 {
 		maxClients = 0
 	}
 	bySession := make(map[byte]carListCar)
-	for i, entry := range s.Entries() {
+	for i, entry := range s.entries {
 		if i >= maxClients {
 			break
 		}
 		item := carFromEntry(entry)
 		bySession[item.sessionID] = item
 	}
-	for _, car := range s.Cars() {
+	for _, car := range s.cars {
 		item := carFromCar(car)
 		bySession[item.sessionID] = item
 	}
@@ -153,10 +171,14 @@ func (s *Server) carListCars() []carListCar {
 }
 
 func millisecondsSince(start time.Time) uint32 {
+	return millisecondsSinceAt(time.Now(), start)
+}
+
+func millisecondsSinceAt(now, start time.Time) uint32 {
 	if start.IsZero() {
 		return 0
 	}
-	elapsed := time.Since(start)
+	elapsed := now.Sub(start)
 	if elapsed < 0 {
 		elapsed = 0
 	}
@@ -164,14 +186,26 @@ func millisecondsSince(start time.Time) uint32 {
 }
 
 func signedMillisecondsSince(start time.Time) int64 {
+	return signedMillisecondsSinceAt(time.Now(), start)
+}
+
+func signedMillisecondsSinceAt(now, start time.Time) int64 {
 	if start.IsZero() {
 		return 0
 	}
-	elapsed := time.Since(start)
+	elapsed := now.Sub(start)
 	if elapsed < 0 {
 		elapsed = 0
 	}
 	return int64(elapsed / time.Millisecond)
+}
+
+func (s *Server) millisecondsSince(start time.Time) uint32 {
+	return millisecondsSinceAt(s.currentTime(), start)
+}
+
+func (s *Server) signedMillisecondsSince(start time.Time) int64 {
+	return signedMillisecondsSinceAt(s.currentTime(), start)
 }
 
 func (s *Server) marshalHandshake(car *Car) ([]byte, error) {
@@ -224,26 +258,27 @@ func (s *Server) marshalHandshake(car *Car) ([]byte, error) {
 
 	_ = w.WriteByte(byte(len(sessions)))
 	for _, session := range sessions {
-		_ = w.WriteByte(session.Type + 1)
+		_ = w.WriteByte(sessionWireType(session))
 		w.WriteUint16(uint16(session.Laps))
 		w.WriteUint16(uint16(session.Time))
 	}
 	if err := w.WriteString(current.Name); err != nil {
 		return nil, err
 	}
-	_ = w.WriteByte(current.Index)
-	_ = w.WriteByte(current.Type + 1)
+	_ = w.WriteByte(byte(current.Index))
+	_ = w.WriteByte(sessionWireType(current))
 	w.WriteUint16(uint16(current.Time))
 	w.WriteUint16(uint16(current.Laps))
 	w.WriteFloat32(s.dynamicGripValue())
 	_ = w.WriteByte(car.SessionID)
-	w.WriteInt64(signedMillisecondsSince(s.sessionStarted))
+	w.WriteInt64(s.signedMillisecondsSince(s.sessionStarted))
 
-	checksumPaths := []string{
-		"system/data/surfaces.ini",
-		fmt.Sprintf("content/tracks/%s/data/surfaces.ini", cfg.Track),
-		fmt.Sprintf("content/tracks/%s/models.ini", cfg.Track),
+	s.mu.RLock()
+	checksumPaths := make([]string, len(s.checksums))
+	for i, definition := range s.checksums {
+		checksumPaths[i] = definition.Path
 	}
+	s.mu.RUnlock()
 	_ = w.WriteByte(byte(len(checksumPaths)))
 	for _, path := range checksumPaths {
 		if err := w.WriteString(path); err != nil {
@@ -254,7 +289,7 @@ func (s *Server) marshalHandshake(car *Car) ([]byte, error) {
 		return nil, err
 	}
 	w.WriteUint32(s.randomSeedValue())
-	w.WriteUint32(millisecondsSince(s.startedAt))
+	w.WriteUint32(s.millisecondsSince(s.startedAt))
 	return w.Bytes(), nil
 }
 

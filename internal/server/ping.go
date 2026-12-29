@@ -18,7 +18,7 @@ func (s *Server) makePingPacket(car *Car) ([]byte, error) {
 	startedAt := s.startedAt
 	s.mu.RUnlock()
 	return protocol.MarshalPingMessage(&protocol.PingMessage{
-		Time:        millisecondsSince(startedAt),
+		Time:        s.millisecondsSince(startedAt),
 		CurrentPing: uint16(currentPing),
 	})
 }
@@ -37,7 +37,7 @@ func (s *Server) runPing(ctx context.Context) {
 }
 
 func (s *Server) sendDuePings() {
-	now := time.Now()
+	now := s.currentTime()
 	type target struct {
 		address *net.UDPAddr
 		car     *Car

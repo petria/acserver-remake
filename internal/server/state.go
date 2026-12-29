@@ -26,6 +26,12 @@ func (s *Server) randomSeedValue() uint32 {
 func (s *Server) dynamicGripValue() float32 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.dynamicGripValueLocked()
+}
+
+// dynamicGripValueLocked returns the grip used by session and leaderboard
+// messages. The caller must hold s.mu for reading or writing.
+func (s *Server) dynamicGripValueLocked() float32 {
 	if s.dynamicGrip != 0 {
 		return s.dynamicGrip
 	}
@@ -40,7 +46,7 @@ func (s *Server) sunAngleValue() float32 {
 	cfg := s.cfg
 	start := s.sessionStarted
 	s.mu.RUnlock()
-	elapsed := time.Since(start).Seconds()
+	elapsed := s.currentTime().Sub(start).Seconds()
 	if elapsed < 0 {
 		elapsed = 0
 	}

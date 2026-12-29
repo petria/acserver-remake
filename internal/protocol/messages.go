@@ -31,6 +31,13 @@ const (
 	MsgP2P                = 0x0D
 	MsgMandatoryPit       = 0x0E
 	MsgTyreCompound       = 0x50
+	MsgDamage             = 0x56
+	MsgRaceStart          = 0x57
+	MsgPickup             = 0x5A
+	MsgVoteNextSession    = 0x64
+	MsgVoteRestartSession = 0x65
+	MsgVoteKick           = 0x66
+	MsgVoteTimeout        = 0x67
 )
 
 func marshalMessage(id byte, write func(*Writer) error) ([]byte, error) {
@@ -934,6 +941,41 @@ func MarshalP2PServerMessage(sessionID byte, msg *P2PMessage) ([]byte, error) {
 	})
 }
 
+// PickupMessage is the 0x5A announcement sent when a new pickup driver is
+// added. Both strings use the raw byte-string encoding.
+type PickupMessage struct {
+	SessionID  byte
+	DriverName string
+	Nation     string
+}
+
+func MarshalPickupMessage(msg *PickupMessage) ([]byte, error) {
+	return marshalMessage(MsgPickup, func(w *Writer) error {
+		_ = w.WriteByte(msg.SessionID)
+		if err := w.WriteString(msg.DriverName); err != nil {
+			return err
+		}
+		return w.WriteString(msg.Nation)
+	})
+}
+
+// RaceStartMessage is the 0x57 UDP timing packet. Both timestamps are
+// milliseconds on the server clock, adjusted by the recipient's clock offset.
+type RaceStartMessage struct {
+	SessionStart int32
+	Now          uint32
+	Ping         uint16
+}
+
+func MarshalRaceStartMessage(msg *RaceStartMessage) ([]byte, error) {
+	return marshalMessage(MsgRaceStart, func(w *Writer) error {
+		w.WriteInt32(msg.SessionStart)
+		w.WriteUint32(msg.Now)
+		w.WriteUint16(msg.Ping)
+		return nil
+	})
+}
+
 // MandatoryPitMessage implements the observed 0x0E state byte.
 type MandatoryPitMessage struct {
 	State byte
@@ -978,6 +1020,15 @@ func ReadTyreCompoundMessage(r *Reader) (*TyreCompoundMessage, error) {
 
 func MarshalTyreCompoundMessage(msg *TyreCompoundMessage) ([]byte, error) {
 	return marshalMessage(MsgTyreCompound, func(w *Writer) error {
+		return w.WriteString(msg.Compound)
+	})
+}
+
+// MarshalTyreCompoundServerMessage adds the sender session ID used by the
+// server-to-client tyre broadcast.
+func MarshalTyreCompoundServerMessage(sessionID byte, msg *TyreCompoundMessage) ([]byte, error) {
+	return marshalMessage(MsgTyreCompound, func(w *Writer) error {
+		_ = w.WriteByte(sessionID)
 		return w.WriteString(msg.Compound)
 	})
 }

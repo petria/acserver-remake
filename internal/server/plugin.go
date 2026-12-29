@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"time"
 
 	"acserver/internal/protocol"
 )
@@ -194,17 +193,21 @@ func (s *Server) NextSession() {
 	if s.StallSessionSwitch() {
 		return
 	}
+	now := s.currentTime()
 	s.mu.Lock()
 	if len(s.sessions) == 0 {
 		s.mu.Unlock()
 		return
 	}
+	resultPath, saveErr := s.finalizeSessionLocked()
 	s.currentSession = (s.currentSession + 1) % len(s.sessions)
-	s.sessionStarted = time.Now()
-	for _, car := range s.cars {
-		car.Ready = false
-	}
+	s.resetSessionStateLocked(now)
 	s.mu.Unlock()
+	if saveErr != nil {
+		s.logError("save session result", saveErr)
+	} else {
+		s.sendPluginEndSession(resultPath)
+	}
 	s.broadcastCurrentSession()
 	s.sendPluginNewSession()
 }
@@ -213,21 +216,16 @@ func (s *Server) RestartSession() {
 	if s.StallSessionSwitch() {
 		return
 	}
+	now := s.currentTime()
 	s.mu.Lock()
-	s.sessionStarted = time.Now()
-	for _, car := range s.cars {
-		car.Ready = false
-		car.BestLap = 0
-		car.BestLapCuts = 0
-		car.BestLapFlag = 0
-		car.HasLap = false
-	}
+	s.resetSessionStateLocked(now)
 	s.mu.Unlock()
 	s.broadcastCurrentSession()
 	s.sendPluginNewSession()
 }
 
 func (s *Server) SetSessionIndex(index int16) error {
+	now := s.currentTime()
 	s.mu.Lock()
 	if index == -1 {
 		s.mu.Unlock()
@@ -237,21 +235,25 @@ func (s *Server) SetSessionIndex(index int16) error {
 		s.mu.Unlock()
 		return fmt.Errorf("server: session index %d is out of range", index)
 	}
-	s.currentSession = int(index)
-	s.sessionStarted = time.Now()
-	for _, car := range s.cars {
-		car.Ready = false
+	var resultPath string
+	var saveErr error
+	if int(index) != s.currentSession {
+		resultPath, saveErr = s.finalizeSessionLocked()
 	}
+	s.currentSession = int(index)
+	s.resetSessionStateLocked(now)
 	s.mu.Unlock()
+	if saveErr != nil {
+		s.logError("save session result", saveErr)
+	} else {
+		s.sendPluginEndSession(resultPath)
+	}
 	s.broadcastCurrentSession()
 	s.sendPluginNewSession()
 	return nil
 }
 
 func (s *Server) setPluginSessionInfo(index byte, name string, sessionType byte, laps, timeValue, waitSeconds uint32) ([][]byte, error) {
-	if sessionType == 0 || sessionType > 5 {
-		return nil, fmt.Errorf("server: plugin session type %d is out of range", sessionType)
-	}
 	s.mu.Lock()
 	if int(index) >= len(s.sessions) {
 		s.mu.Unlock()
@@ -259,10 +261,10 @@ func (s *Server) setPluginSessionInfo(index byte, name string, sessionType byte,
 	}
 	session := &s.sessions[index]
 	session.Name = name
-	session.Type = sessionType - 1
-	session.Laps = pluginUint16(laps)
-	session.Time = pluginUint16(timeValue)
-	session.WaitTime = pluginWaitTimeMillisecondsUint32(waitSeconds)
+	session.Type = SessionType(sessionType)
+	session.Laps = laps
+	session.Time = int64(timeValue)
+	session.WaitTime = int64(waitSeconds * 1000)
 	s.mu.Unlock()
 	packet, err := s.pluginSessionPacket(pluginSessionInfo, int(index))
 	if err != nil {
@@ -306,6 +308,10 @@ func (s *Server) ServePluginUDP(ctx context.Context, conn *net.UDPConn) error {
 			}
 			return err
 		}
+		if err := s.pluginSourceAllowed(addr); err != nil {
+			s.logError("plugin source", err)
+			continue
+		}
 		s.mu.Lock()
 		helloPending := s.pluginHelloPending
 		s.pluginHelloPending = false
@@ -316,6 +322,7 @@ func (s *Server) ServePluginUDP(ctx context.Context, conn *net.UDPConn) error {
 		responses, err := s.HandlePluginUDPPacket(addr, buffer[:n])
 		if err != nil {
 			s.logError("plugin message", err)
+			s.sendPluginErrorResponse(conn, addr, err)
 			continue
 		}
 		for _, response := range responses {
@@ -326,5 +333,25 @@ func (s *Server) ServePluginUDP(ctx context.Context, conn *net.UDPConn) error {
 		if helloPending && n > 0 && buffer[0] == 0x38 && err == nil {
 			s.sendPluginNewSession()
 		}
+	}
+}
+
+// sendPluginErrorResponse answers a request-scoped plugin failure. The source
+// check is repeated because configuration can change between the first
+// validation and this response.
+func (s *Server) sendPluginErrorResponse(conn *net.UDPConn, addr *net.UDPAddr, cause error) {
+	if conn == nil || addr == nil || cause == nil {
+		return
+	}
+	if err := s.pluginSourceAllowed(addr); err != nil {
+		return
+	}
+	packet, err := protocol.MarshalProtocolError(cause.Error())
+	if err != nil {
+		s.logError("plugin protocol error", err)
+		return
+	}
+	if _, err := conn.WriteToUDP(packet, addr); err != nil {
+		s.logError("plugin error response", err)
 	}
 }

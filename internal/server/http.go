@@ -6,6 +6,8 @@ import (
 	"html"
 	"net/http"
 	"strings"
+
+	"acserver/internal/config"
 )
 
 // ServerInfo is the public, non-sensitive information returned by /INFO.
@@ -60,7 +62,7 @@ func makeServerInfo(s *Server) ServerInfo {
 	durations := make([]int, 0, len(sessions))
 	timedRace := isTimedRace(cfg)
 	for _, session := range sessions {
-		sessionNumber := int(session.Index) + 1
+		sessionNumber := int(sessionWireType(session))
 		sessionTypes = append(sessionTypes, sessionNumber)
 		duration := int(session.Time)
 		if sessionNumber == 3 && !timedRace {
@@ -71,9 +73,9 @@ func makeServerInfo(s *Server) ServerInfo {
 
 	cars := make([]string, 0)
 	if carList := lobbyCars(cfg); carList != "" {
-		cars = strings.Split(carList, ",")
+		cars = configuredCars(cfg)
 	}
-	clients := len(s.Entries())
+	clients := len(makeJSONCars(s, ""))
 	if cfg.PickupModeEnabled {
 		clients = s.ConnectedCarCount()
 	}
@@ -91,7 +93,7 @@ func makeServerInfo(s *Server) ServerInfo {
 		Session:      int(currentSession.Index),
 		SessionTypes: sessionTypes,
 		Durations:    durations,
-		TimeLeft:     int(s.TimeLeft()),
+		TimeLeft:     s.infoTimeLeft(),
 		Country:      [2]string{"na", "na"},
 		Pass:         cfg.Password != "",
 		Timestamp:    0,
@@ -107,14 +109,18 @@ func makeServerInfo(s *Server) ServerInfo {
 }
 
 func makeJSONCars(s *Server, requestedGUID string) []JSONCar {
-	entries := s.Entries()
-	cars := make([]JSONCar, 0, len(entries))
-	entryGUIDs := make(map[string]struct{})
-	for _, entry := range entries {
-		if entry.GUID != "" {
-			entryGUIDs[entry.GUID] = struct{}{}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	cars := make([]JSONCar, 0, len(s.entries)+len(s.cars))
+	carsByGUID := make(map[string]*Car, len(s.cars))
+	for _, car := range s.cars {
+		if car.GUID != "" {
+			carsByGUID[car.GUID] = car
 		}
-		item := JSONCar{
+	}
+	seen := make(map[*Car]struct{})
+	jsonCarFromEntry := func(entry config.Entry) JSONCar {
+		return JSONCar{
 			Model:           entry.Model,
 			Skin:            entry.Skin,
 			DriverName:      entry.DriverName,
@@ -122,24 +128,9 @@ func makeJSONCars(s *Server, requestedGUID string) []JSONCar {
 			IsRequestedGUID: entry.GUID == requestedGUID,
 			IsEntryList:     true,
 		}
-		if car := s.CarByGUID(entry.GUID); car != nil {
-			item.Model = car.Model
-			item.Skin = car.Skin
-			item.DriverName = car.Name
-			item.DriverTeam = car.Team
-			item.DriverNation = car.Nation
-			item.IsConnected = car.Connected
-		}
-		cars = append(cars, item)
 	}
-	for _, car := range s.Cars() {
-		if car.GUID == "" {
-			continue
-		}
-		if _, ok := entryGUIDs[car.GUID]; ok {
-			continue
-		}
-		cars = append(cars, JSONCar{
+	jsonCarFromCar := func(car *Car) JSONCar {
+		return JSONCar{
 			Model:           car.Model,
 			Skin:            car.Skin,
 			DriverName:      car.Name,
@@ -147,10 +138,36 @@ func makeJSONCars(s *Server, requestedGUID string) []JSONCar {
 			DriverNation:    car.Nation,
 			IsConnected:     car.Connected,
 			IsRequestedGUID: car.GUID == requestedGUID,
-			IsEntryList:     false,
-		})
+			IsEntryList:     car.IsEntryList && !car.Booked,
+		}
 	}
-	if maxClients := s.Config().MaxClients; maxClients >= 0 && len(cars) > maxClients {
+	for _, entry := range s.entries {
+		if entry.GUID != "" {
+			if _, removed := s.removedEntries[entry.GUID]; removed {
+				continue
+			}
+		}
+		item := jsonCarFromEntry(entry)
+		if entry.GUID != "" {
+			if car := carsByGUID[entry.GUID]; car != nil {
+				item = jsonCarFromCar(car)
+				item.IsEntryList = !car.Booked
+				item.IsRequestedGUID = entry.GUID == requestedGUID
+				seen[car] = struct{}{}
+			}
+		}
+		cars = append(cars, item)
+	}
+	for _, car := range s.cars {
+		if car.GUID == "" {
+			continue
+		}
+		if _, ok := seen[car]; ok {
+			continue
+		}
+		cars = append(cars, jsonCarFromCar(car))
+	}
+	if maxClients := s.cfg.MaxClients; maxClients >= 0 && len(cars) > maxClients {
 		cars = cars[:maxClients]
 	}
 	return cars
@@ -158,14 +175,28 @@ func makeJSONCars(s *Server, requestedGUID string) []JSONCar {
 
 func serveJSONCars(w http.ResponseWriter, s *Server, requestedGUID string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(jsonCarResponse{Cars: makeJSONCars(s, requestedGUID)})
+	data, err := json.Marshal(jsonCarResponse{Cars: makeJSONCars(s, requestedGUID)})
+	if err == nil {
+		_, _ = w.Write(data)
+	}
 }
 
-// NewHTTPHandler exposes the recovered HTTP surface. Routes whose exact
-// parser behavior is unresolved return 501 rather than guessing a response.
+// NewHTTPHandler exposes the recovered HTTP surface.
 func NewHTTPHandler(s *Server) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if isHTTPRoute(r.URL.Path, "/SUB") {
+			serveHTTPSubscribe(w, r, s)
+			return
+		}
+		if isHTTPRoute(r.URL.Path, "/UNSUB") {
+			serveHTTPUnsubscribe(w, r, s)
+			return
+		}
+		if isHTTPRoute(r.URL.Path, "/CANJOIN") {
+			serveHTTPCanJoin(w, r, s)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/JSON|") {
 			serveJSONCars(w, s, strings.TrimPrefix(r.URL.Path, "/JSON|"))
 			return
@@ -180,7 +211,10 @@ func NewHTTPHandler(s *Server) http.Handler {
 	})
 	mux.HandleFunc("/INFO", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(makeServerInfo(s))
+		data, err := json.Marshal(makeServerInfo(s))
+		if err == nil {
+			_, _ = w.Write(data)
+		}
 	})
 	mux.HandleFunc("/JSON", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -194,29 +228,10 @@ func NewHTTPHandler(s *Server) http.Handler {
 		_, _ = fmt.Fprintln(w, "</table></body></html>")
 	})
 	mux.HandleFunc("/ACAUTH", func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Query().Get("GUID"), "ks1") {
-			_, _ = fmt.Fprintln(w, "OK")
-			return
-		}
-		http.Error(w, "DENIED", http.StatusForbidden)
+		serveHTTPACAUTH(w, r)
 	})
 	mux.HandleFunc("/RECONFIG", func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		var value any
-		if err := json.Unmarshal([]byte(r.Form.Get("json")), &value); err != nil {
-			http.Error(w, "malformed JSON", http.StatusBadRequest)
-			return
-		}
-		_, _ = fmt.Fprintln(w, "OK")
+		serveHTTPReconfig(w, r)
 	})
-	for _, route := range []string{"/SUB", "/UNSUB", "/CANJOIN"} {
-		route := route
-		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "route parser is partially recovered", http.StatusNotImplemented)
-		})
-	}
 	return mux
 }

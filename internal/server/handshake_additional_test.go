@@ -29,6 +29,9 @@ func TestHandshakeValidationAndRawSettings(t *testing.T) {
 	if value := rawPercentSetting(config.Config{}, "FUEL_RATE"); value != 1 {
 		t.Fatalf("raw percent fallback = %v", value)
 	}
+	if value := rawPercentSettingWithFallback(config.Config{}, "QUALIFY_MAX_WAIT_PERC", 0); value != 0 {
+		t.Fatalf("raw percent zero fallback = %v", value)
+	}
 
 	doc, err := config.ParseINI(strings.NewReader("[SERVER]\nINT=bad\nBOOL=bad\nPCT=bad\nVALID_INT=12\nVALID_BOOL=yes\nVALID_PCT=50\n"))
 	if err != nil {
@@ -95,20 +98,24 @@ func TestInitialStateAndSessionValidation(t *testing.T) {
 
 func TestTimeLeftAndCarAccessors(t *testing.T) {
 	s := New(config.DefaultConfig(), []config.Entry{{Index: 0, GUID: "guid-a"}})
-	s.sessions = []Session{{Name: "Practice", Time: 1}}
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	s.startedAt = now
+	s.sessionStarted = now
+	s.clock = func() time.Time { return now }
+	s.sessions = []Session{{Name: "Practice", Type: SessionPractice, Time: 1}}
 	s.currentSession = 0
-	s.sessionStarted = time.Now()
-	if s.TimeLeft() == 0 {
-		t.Fatal("active session has no time left")
+	if got := s.TimeLeft(); got != 60000 {
+		t.Fatalf("active session time left = %d, want 60000", got)
 	}
 	s.sessions[0].Time = 0
 	if s.TimeLeft() != 0 {
 		t.Fatal("timeless session has time left")
 	}
 	s.sessions[0].Time = 1
-	s.sessionStarted = time.Now().Add(-2 * time.Minute)
-	if s.TimeLeft() != 0 {
-		t.Fatal("expired session has time left")
+	now = now.Add(2 * time.Minute)
+	expiredMilliseconds := int64(-60000)
+	if got, want := s.TimeLeft(), uint32(expiredMilliseconds); got != want {
+		t.Fatalf("expired session time left = %d, want wrapped %d", got, want)
 	}
 	if len(s.Cars()) != 1 || s.CarByGUID("missing") != nil || s.ConnectedCarCount() != 0 {
 		t.Fatal("car accessors returned unexpected state")

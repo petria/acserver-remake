@@ -78,13 +78,25 @@ func (d *Document) Get(section, key string) (string, bool) {
 	return value, ok
 }
 
+// OpenEntryListMode is the numeric IS_OPEN mode used by the original server.
+type OpenEntryListMode int
+
+const (
+	OpenEntryListClosed         OpenEntryListMode = 0
+	OpenEntryListOpen           OpenEntryListMode = 1
+	OpenEntryListOpenAfterStart OpenEntryListMode = 2
+)
+
 // SessionConfig describes a named session section such as PRACTICE or RACE.
 type SessionConfig struct {
 	Name     string
 	Time     int
 	Laps     int
 	WaitTime int
-	IsOpen   bool
+	IsOpen   OpenEntryListMode
+	// IsOpenSet distinguishes an omitted IS_OPEN value from an explicit
+	// numeric zero when sessions are constructed programmatically.
+	IsOpenSet bool
 }
 
 // Config contains the server settings used by the reimplementation. Raw keeps
@@ -293,7 +305,10 @@ func parseSessions(doc *Document) map[string]SessionConfig {
 		if !ok {
 			continue
 		}
-		session := SessionConfig{Name: name, IsOpen: true}
+		session := SessionConfig{Name: name}
+		if section == "PRACTICE" || section == "QUALIFY" {
+			session.IsOpen = OpenEntryListOpen
+		}
 		if value, ok := values["TIME"]; ok && value != "" {
 			session.Time, _ = strconv.Atoi(value)
 		}
@@ -304,7 +319,12 @@ func parseSessions(doc *Document) map[string]SessionConfig {
 			session.WaitTime, _ = strconv.Atoi(value)
 		}
 		if value, ok := values["IS_OPEN"]; ok && value != "" {
-			session.IsOpen, _ = boolValue(doc, section, "IS_OPEN", true)
+			session.IsOpenSet = true
+			if parsed, err := strconv.Atoi(value); err == nil {
+				session.IsOpen = OpenEntryListMode(parsed)
+			} else {
+				session.IsOpen = OpenEntryListClosed
+			}
 		}
 		sessions[section] = session
 	}

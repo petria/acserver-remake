@@ -48,7 +48,7 @@ NAME=not a session
 	if cfg.Password != "secret" {
 		t.Fatal("password was not parsed")
 	}
-	if len(cfg.Sessions) != 1 || cfg.Sessions["RACE"].Time != 600 || cfg.Sessions["RACE"].Laps != 10 || !cfg.Sessions["RACE"].IsOpen {
+	if len(cfg.Sessions) != 1 || cfg.Sessions["RACE"].Time != 600 || cfg.Sessions["RACE"].Laps != 10 || cfg.Sessions["RACE"].IsOpen != OpenEntryListOpen {
 		t.Fatalf("sessions = %#v", cfg.Sessions)
 	}
 }

@@ -223,9 +223,10 @@
       "name": "checksums",
       "transport": "TCP",
       "direction": "client-to-server",
-      "status": "partial",
-      "layout": "one or more 16-byte MD5 values with a count or list context not fully recovered",
-      "evidence": "main.Car.OnMessageTCP"
+      "status": "implemented",
+      "layout": "one 16-byte MD5 for each discovered file checksum, followed by one car MD5; exact payload length is 1 + (file count + 1) * 16",
+      "evidence": "main.Car.OnMessageTCP, main.InitChecksums, original checksum probes, and internal/server/checksum.go",
+      "notes": "Missing files are omitted from the handshake and disable only those checks. Each mismatch broadcasts the driver warning and sends the driver a 0x68 session 0x03 kick."
     },
     {
       "id": "0x3B",
@@ -258,55 +259,55 @@
       "id": "0x56",
       "name": "damage_update",
       "transport": "TCP",
-      "direction": "client-to-server",
-      "status": "partial",
-      "layout": "x64 inventory observes uint8 and float32 fields; complete layout unresolved",
-      "evidence": "x64 onMessageTCP"
+      "direction": "bidirectional",
+      "status": "implemented",
+      "layout": "client: five float32 damage values; server: sender session ID followed by the same five values",
+      "evidence": "main.BroadcastDamageUpdate and original-server probes; internal/protocol/gameplay.go"
     },
     {
       "id": "0x50",
       "name": "tyre_compound_changed",
       "transport": "TCP",
-      "direction": "client-to-server",
-      "status": "partial",
-      "layout": "string compound; broadcast layout unresolved",
-      "evidence": "main.Car.OnMessageTCP"
+      "direction": "bidirectional",
+      "status": "implemented",
+      "layout": "client: string compound; server: sender session ID followed by string compound",
+      "evidence": "main.BroadcastTyreCompoundChanged and original-server probes; internal/protocol/gameplay.go"
     },
     {
       "id": "0x64",
       "name": "vote",
       "transport": "TCP",
       "direction": "bidirectional",
-      "status": "partial",
-      "layout": "server reads a vote byte; x64 inventory contains additional fields",
-      "evidence": "main.Car.OnMessageTCP and x64 onMessageTCP"
+      "status": "implemented",
+      "layout": "client: vote byte; server: vote status with type, target session ID, quorum, yes votes, remaining milliseconds, last voter and last vote",
+      "evidence": "main.NewVote, main.broadcastVote and original-server probes; internal/protocol/gameplay.go"
     },
     {
       "id": "0x65",
       "name": "vote_shared",
       "transport": "TCP",
       "direction": "bidirectional",
-      "status": "partial",
-      "layout": "shared vote read block; complete layout unresolved",
-      "evidence": "main.Car.OnMessageTCP and x64 onMessageTCP"
+      "status": "implemented",
+      "layout": "client: vote byte; server: the common ten-byte vote status",
+      "evidence": "main.NewVote, main.broadcastVote and original-server probes; internal/protocol/gameplay.go"
     },
     {
       "id": "0x66",
       "name": "vote_kick",
       "transport": "TCP",
       "direction": "bidirectional",
-      "status": "partial",
-      "layout": "server reads target session ID and vote byte; x64 inventory contains additional fields",
-      "evidence": "main.Car.OnMessageTCP and x64 onMessageTCP"
+      "status": "implemented",
+      "layout": "client: target session ID and vote byte; server: the common ten-byte vote status",
+      "evidence": "main.NewVote, main.broadcastVote and original-server probes; internal/protocol/gameplay.go"
     },
     {
       "id": "0x82",
       "name": "client_event",
-      "transport": "TCP",
+      "transport": "TCP/UDP plugin",
       "direction": "bidirectional",
-      "status": "partial",
-      "layout": "x64 inventory observes two uint8 fields; complete event schema unresolved",
-      "evidence": "main.Car.onClientEvent and x64 onMessageTCP"
+      "status": "implemented",
+      "layout": "TCP: uint16 event count followed by collision events. Car collision has subtype 10, other car ID, impact speed, world position and relative position. Environment collision has subtype 11 and the same fields without the other car ID. UDP plugin output has one uncounted event with the reporting car ID included",
+      "evidence": "x64 client collision sender and Stracker acplugins4python collision parser"
     },
     {
       "id": "0x0D",
@@ -374,12 +375,13 @@
     },
     {
       "id": "0x67",
-      "name": "partial_0x67",
+      "name": "vote_timeout",
       "transport": "TCP",
-      "direction": "bidirectional",
-      "status": "partial",
-      "layout": "int32 observed in x64 inventory",
-      "evidence": "x64 onMessageTCP"
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "uint32 remaining milliseconds; a negative signed remaining value is cast to uint32",
+      "evidence": "main.StepVote and original-server expiry probe; internal/protocol/gameplay.go",
+      "notes": "The 10 ms vote-loop interval is an implementation choice; exact original loop timing is not proven."
     },
     {
       "id": "0x68",
@@ -553,13 +555,22 @@
       "evidence": "original acServer loopback plugin capture and Stracker acplugins4python"
     },
     {
+      "id": "0x37",
+      "name": "plugin_end_session",
+      "transport": "UDP plugin",
+      "direction": "server-to-plugin",
+      "status": "implemented",
+      "layout": "wideString result filename, relative to the server working directory with forward slashes",
+      "evidence": "Stracker acplugins4python EndSession and isolated remake integration"
+    },
+    {
       "id": "0x3C",
       "name": "plugin_error",
       "transport": "UDP plugin",
       "direction": "server-to-plugin",
-      "status": "partial",
-      "layout": "outbound error; complete layout unresolved",
-      "evidence": "main.udpSendError"
+      "status": "implemented",
+      "layout": "wideString error message",
+      "evidence": "Stracker acplugins4python ProtocolError and validated UDP loop tests"
     }
   ]
 }

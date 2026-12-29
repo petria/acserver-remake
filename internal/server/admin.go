@@ -352,12 +352,11 @@ func (s *Server) pluginAdminCommandResponses(text string) ([][]byte, error) {
 		return nil, nil
 	}
 	message := fmt.Sprintf("ADMIN COMMAND ERROR:%s on call [%s]", response, text)
-	w := protocol.NewWriter()
-	_ = w.WriteByte(0x3C)
-	if err := w.WriteStringW(message); err != nil {
+	packet, err := protocol.MarshalProtocolError(message)
+	if err != nil {
 		return nil, err
 	}
-	return [][]byte{w.Bytes()}, nil
+	return [][]byte{packet}, nil
 }
 
 func (s *Server) sendServerChat(client *TCPClient, text string) error {

@@ -23,7 +23,7 @@ func TestLobbyClientRegistrationRequest(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.Name = "12345aabbcc"
-	cfg.Cars = "bmw_m3_e30, ferrari_458"
+	cfg.Cars = "bmw_m3_e30;ferrari_458"
 	cfg.ConfigTrack = "layout"
 	cfg.Track = "magione"
 	cfg.SunAngle = 48.9
@@ -79,7 +79,9 @@ func TestLobbyClientPingRequest(t *testing.T) {
 		"PRACTICE": {Name: "Practice", Time: 0},
 	}
 	s := New(cfg, []config.Entry{{Index: 0, GUID: "guid-a"}})
-	s.CarByGUID("guid-a").Connected = true
+	car := s.CarByGUID("guid-a")
+	car.Connected = true
+	s.RegisterClient(&TCPClient{Car: car, HandshakeDone: true})
 	client := NewLobbyClientForServer(httpServer.URL, s)
 	if err := client.Ping(context.Background()); err != nil {
 		t.Fatal(err)

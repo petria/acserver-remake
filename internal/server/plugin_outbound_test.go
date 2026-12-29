@@ -226,7 +226,7 @@ func TestPluginSetSessionInfo(t *testing.T) {
 	}
 	readPluginSession(t, responses[0], pluginSessionInfo)
 	session := s.sessions[1]
-	if session.Name != "Custom Race" || session.Type != 2 || session.Laps != 7 || session.Time != 12 || session.WaitTime != 30000 {
+	if session.Name != "Custom Race" || session.Type != SessionRace || session.Laps != 7 || session.Time != 12 || session.WaitTime != 30000 {
 		t.Fatalf("updated session = %#v", session)
 	}
 }

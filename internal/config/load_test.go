@@ -153,10 +153,10 @@ IS_OPEN=0
 		t.Fatal(err)
 	}
 	sessions := parseSessions(doc)
-	if len(sessions) != 2 || sessions["PRACTICE"].Time != 0 || sessions["PRACTICE"].Laps != 0 || sessions["PRACTICE"].WaitTime != 0 || sessions["PRACTICE"].IsOpen {
+	if len(sessions) != 2 || sessions["PRACTICE"].Time != 0 || sessions["PRACTICE"].Laps != 0 || sessions["PRACTICE"].WaitTime != 0 || sessions["PRACTICE"].IsOpen != OpenEntryListClosed {
 		t.Fatalf("sessions = %#v", sessions)
 	}
-	if sessions["RACE"].IsOpen || sessions["RACE"].WaitTime != 3 {
+	if sessions["RACE"].IsOpen != OpenEntryListClosed || sessions["RACE"].WaitTime != 3 {
 		t.Fatalf("race session = %#v", sessions["RACE"])
 	}
 

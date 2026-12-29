@@ -27,7 +27,7 @@ func TestLobbyClientStateAndRequestErrors(t *testing.T) {
 	cfg.Password = "secret"
 	cfg.Track = " track "
 	cfg.ConfigTrack = " config "
-	cfg.Cars = " car_a, ,car_b "
+	cfg.Cars = " car_a;car_b "
 	client := NewLobbyClient("", cfg)
 	if client.BaseURL != DefaultLobbyBaseURL || !client.passwordSet() {
 		t.Fatalf("lobby client defaults = %#v", client)
@@ -45,8 +45,12 @@ func TestLobbyClientStateAndRequestErrors(t *testing.T) {
 	if got := lobbyTrackName(cfg); got != "track-config" {
 		t.Fatalf("lobby track = %q", got)
 	}
-	if got := lobbyCars(cfg); got != "car_a,car_b" {
+	if got := lobbyCars(cfg); got != " car_a,car_b " {
 		t.Fatalf("lobby cars = %q", got)
+	}
+	cfg.Cars = "car_a,car_b"
+	if got := configuredCars(cfg); len(got) != 1 || got[0] != "car_a,car_b" {
+		t.Fatalf("comma-separated CARS must remain one model: %#v", got)
 	}
 	if lobbyBool(true) != "1" || lobbyBool(false) != "0" || lobbyBoolInt(true) != 1 || lobbyBoolInt(false) != 0 {
 		t.Fatal("lobby boolean conversion failed")
@@ -139,8 +143,8 @@ func TestHTTPRootAndReconfigErrors(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	recorder = httptest.NewRecorder()
 	handler.ServeHTTP(recorder, req)
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("malformed form status = %d", recorder.Code)
+	if recorder.Code != http.StatusOK || recorder.Body.String() != "ERROR: Malformed Json" {
+		t.Fatalf("malformed form = %d %q", recorder.Code, recorder.Body.String())
 	}
 }
 

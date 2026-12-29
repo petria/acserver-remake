@@ -96,7 +96,7 @@ func TestGripAndEntryHelpers(t *testing.T) {
 	}
 	s.cars["a"] = &Car{SessionID: 0}
 	s.cars["b"] = &Car{SessionID: 2}
-	if id, err := s.nextSessionIDLocked(); err != nil || id != 1 {
+	if id, err := s.nextSessionIDLocked(); err != nil || id != 3 {
 		t.Fatalf("locked next session ID = %d, %v", id, err)
 	}
 

@@ -32,6 +32,8 @@ From the original server directory, use the new binary with the existing configu
 
 The executable listens on the TCP, UDP, and HTTP ports from `server_cfg.ini`. It does not modify the original `acServer` binary or its configuration files.
 
+Checksum discovery uses the current working directory and standard asset locations. Run from the original server directory when you want the remake to calculate the same file and car checksums. With no assets present, checksum checks are disabled in the same way as the original server.
+
 When `REGISTER_TO_LOBBY=1`, startup also sends lobby registration and periodic ping requests using the recovered lobby endpoint. Set it to `0` for an isolated local test.
 
 ## Layout

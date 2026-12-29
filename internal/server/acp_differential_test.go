@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -69,7 +70,7 @@ func runDifferentialScenario(ctx context.Context, scenario differentialScenario,
 		EntryListPath: entryListPath,
 	}, originalPorts)
 	if err != nil {
-		return acp.Report{}, err
+		return acp.Report{}, fmt.Errorf("start original server: %w", err)
 	}
 	defer original.Close()
 
@@ -83,7 +84,7 @@ func runDifferentialScenario(ctx context.Context, scenario differentialScenario,
 		EntryListPath: entryListPath,
 	}, remakePorts)
 	if err != nil {
-		return acp.Report{}, err
+		return acp.Report{}, fmt.Errorf("start remake server: %w", err)
 	}
 	defer remake.Close()
 

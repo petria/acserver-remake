@@ -63,7 +63,7 @@ func TestPickupHandshakeSent(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.PickupModeEnabled = true
 	cfg.MaxClients = 2
-	s := New(cfg, nil)
+	s := New(cfg, []config.Entry{{Index: 0, Model: "car_a"}, {Index: 1, Model: "car_a"}})
 	var sent [][]byte
 	client := &TCPClient{Send: func(packet []byte) error {
 		sent = append(sent, packet)
@@ -95,7 +95,7 @@ func TestPickupReconnectReceivesHandshake(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.PickupModeEnabled = true
 	cfg.MaxClients = 2
-	s := New(cfg, nil)
+	s := New(cfg, []config.Entry{{Index: 0, Model: "car_a"}, {Index: 1, Model: "car_a"}})
 	req := &protocol.ConnectionRequest{
 		ClientVersion: protocol.ProtocolVersion,
 		GUID:          "guid-reconnect",
@@ -122,6 +122,54 @@ func TestPickupReconnectReceivesHandshake(t *testing.T) {
 	}
 	if len(sent) != 1 || sent[0][0] != protocol.MsgHandshake {
 		t.Fatalf("reconnect responses = %#v", sent)
+	}
+}
+
+func TestPickupReusesNamedMatchingSlotAndRejectsUnknownModel(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.PickupModeEnabled = true
+	cfg.MaxClients = 3
+	s := New(cfg, []config.Entry{
+		{Index: 0, GUID: "guid-a", Model: "car_a", Skin: "skin-a"},
+		{Index: 1, GUID: "guid-b", Model: "car_b", Skin: "skin-b", Ballast: 25, Restrictor: 80},
+		{Index: 2, Model: "car_b", Skin: "skin-c"},
+	})
+
+	request := func(guid, model string) []byte {
+		data, err := protocol.MarshalConnectionRequest(&protocol.ConnectionRequest{
+			ClientVersion: protocol.ProtocolVersion,
+			GUID:          guid,
+			Name:          "New Driver",
+			Team:          "New Team",
+			Nation:        "NEW",
+			RequestedCar:  model,
+			Pickup:        true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+
+	client := &TCPClient{Send: func([]byte) error { return nil }}
+	if err := s.HandleTCPMessage(client, request("guid-new", "car_b")); err != nil {
+		t.Fatalf("pickup error = %v", err)
+	}
+	if client.Car == nil || client.Car.SessionID != 1 || client.Car.GUID != "guid-new" {
+		t.Fatalf("pickup did not reuse the named matching slot: %#v", client.Car)
+	}
+	if client.Car.Model != "car_b" || client.Car.Skin != "skin-b" || client.Car.Ballast != 25 || client.Car.Restrictor != 80 {
+		t.Fatalf("pickup changed entry-list settings: %#v", client.Car)
+	}
+	if client.Car.Name != "New Driver" || client.Car.Team != "New Team" || client.Car.Nation != "NEW" {
+		t.Fatalf("pickup identity = %#v", client.Car)
+	}
+	if s.cars["guid-b"] != nil || s.cars["guid-new"] != client.Car {
+		t.Fatalf("pickup map keys were not replaced: %#v", s.cars)
+	}
+
+	if err := s.HandleTCPMessage(&TCPClient{}, request("guid-other", "car_c")); !errors.Is(err, ErrServerFull) {
+		t.Fatalf("unknown model error = %v, want %v", err, ErrServerFull)
 	}
 }
 
@@ -218,7 +266,7 @@ func TestUnknownAndPartialMessagesAreDistinct(t *testing.T) {
 	if err := s.HandleTCPMessage(client, []byte{0xFF}); !errors.Is(err, ErrUnknownMessage) {
 		t.Fatalf("unknown error = %v", err)
 	}
-	if err := s.HandleTCPMessage(client, []byte{0x49}); !errors.Is(err, ErrPartialMessage) {
+	if err := s.HandleTCPMessage(client, []byte{0x3B}); !errors.Is(err, ErrPartialMessage) {
 		t.Fatalf("partial error = %v", err)
 	}
 }
@@ -254,16 +302,19 @@ func TestLobbyCheckReturnsHTTPPort(t *testing.T) {
 func TestP2PResponseIncludesSessionID(t *testing.T) {
 	s := New(config.DefaultConfig(), nil)
 	var sent [][]byte
-	client := &TCPClient{Car: &Car{SessionID: 7}, Send: func(packet []byte) error {
+	client := &TCPClient{Car: &Car{SessionID: 7, P2PCount: 0x1234}, Send: func(packet []byte) error {
 		sent = append(sent, packet)
 		return nil
 	}}
-	if err := s.HandleTCPMessage(client, []byte{0x0D, 0xFF, 0xFF, 0x00}); err != nil {
+	if err := s.HandleTCPMessage(client, []byte{0x0D, 0xFF, 0xFF, 0xAB}); err != nil {
 		t.Fatal(err)
 	}
-	expected := []byte{0x0D, 0x07, 0xFF, 0xFF, 0x00}
+	expected := []byte{0x0D, 0x07, 0x34, 0x12, 0x00}
 	if len(sent) != 1 || !bytes.Equal(sent[0], expected) {
 		t.Fatalf("P2P response = %#v, expected %#v", sent, expected)
+	}
+	if client.Car.P2PCount != 0x1234 {
+		t.Fatalf("P2P request changed stored count = %x", client.Car.P2PCount)
 	}
 }
 
@@ -276,6 +327,11 @@ func TestChecksumMessageStoresAllMD5Values(t *testing.T) {
 	for i := 1; i < len(payload); i++ {
 		payload[i] = byte(i)
 	}
+	s.checksums = []checksumDefinition{{Path: "one"}, {Path: "two"}, {Path: "three"}}
+	for i := range s.checksums {
+		copy(s.checksums[i].MD5[:], payload[1+i*16:1+(i+1)*16])
+	}
+	s.carChecksums = map[string][]byte{"": append([]byte(nil), payload[1+3*16:]...)}
 	if err := s.HandleTCPMessage(client, payload); err != nil {
 		t.Fatal(err)
 	}

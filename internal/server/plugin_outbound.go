@@ -3,6 +3,8 @@ package server
 import (
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"time"
 
 	"acserver/internal/protocol"
@@ -29,14 +31,14 @@ func pluginWaitTimeMilliseconds(seconds int) int {
 	return seconds * 1000
 }
 
-func pluginWaitTimeMillisecondsUint32(seconds uint32) uint16 {
+func pluginWaitTimeMillisecondsUint32(seconds uint32) uint32 {
 	if seconds == 0 {
 		return 0
 	}
 	if seconds > 65 {
 		return 65535
 	}
-	return uint16(seconds * 1000)
+	return seconds * 1000
 }
 
 // pluginSessionPacket encodes both NewSession (0x32) and SessionInfo (0x3B).
@@ -62,7 +64,7 @@ func (s *Server) pluginSessionPacket(id byte, index int) ([]byte, error) {
 	current := s.currentSession
 	cfg := s.cfg
 	weather := s.weather
-	elapsed := time.Since(s.sessionStarted).Milliseconds()
+	elapsed := s.millisecondsAt(s.currentTime()) - s.millisecondsAt(s.sessionStarted)
 	s.mu.RUnlock()
 	if elapsed < 0 {
 		elapsed = 0
@@ -89,10 +91,10 @@ func (s *Server) pluginSessionPacket(id byte, index int) ([]byte, error) {
 	if err := w.WriteString(session.Name); err != nil {
 		return nil, err
 	}
-	_ = w.WriteByte(session.Type + 1)
-	w.WriteUint16(session.Time)
-	w.WriteUint16(session.Laps)
-	w.WriteUint16(session.WaitTime)
+	_ = w.WriteByte(sessionWireType(session))
+	w.WriteUint16(uint16(session.Time))
+	w.WriteUint16(uint16(session.Laps))
+	w.WriteUint16(uint16(session.WaitTime))
 	_ = w.WriteByte(temperatureByte(weather.Ambient))
 	_ = w.WriteByte(temperatureByte(weather.Road))
 	if err := w.WriteString(weather.Graphics); err != nil {
@@ -209,7 +211,7 @@ func (s *Server) sendPluginCarUpdate(car *Car) {
 	if car == nil {
 		return
 	}
-	now := time.Now()
+	now := s.currentTime()
 	s.mu.Lock()
 	interval := s.realtimeInterval
 	if interval == 0 || (!car.PluginLastUpdate.IsZero() && now.Sub(car.PluginLastUpdate) < time.Duration(interval)*time.Millisecond) {
@@ -244,6 +246,53 @@ func (s *Server) sendPluginChat(car *Car, text string) {
 		return
 	}
 	s.sendPluginPacket(w.Bytes())
+}
+
+// sendPluginEndSession tells stracker which result file was completely
+// written. The result path is kept relative to the server working directory
+// in normal operation and is always sent with forward slashes.
+func (s *Server) sendPluginEndSession(path string) {
+	if path == "" {
+		return
+	}
+	packet, err := protocol.MarshalEndSession(pluginResultPath(path))
+	if err != nil {
+		s.logError("plugin end session", err)
+		return
+	}
+	s.sendPluginPacket(packet)
+}
+
+func pluginResultPath(path string) string {
+	if !filepath.IsAbs(path) {
+		return filepath.ToSlash(path)
+	}
+	workingDirectory, err := os.Getwd()
+	if err == nil {
+		if relative, err := filepath.Rel(workingDirectory, path); err == nil {
+			return filepath.ToSlash(relative)
+		}
+	}
+	return filepath.ToSlash(path)
+}
+
+// sendPluginLapCompleted relays the already encoded 0x49 packet to UDP
+// plugins. The game TCP and plugin wire layouts are the same.
+func (s *Server) sendPluginLapCompleted(packet []byte) {
+	if len(packet) == 0 || packet[0] != protocol.MsgLapCompleted {
+		s.logError("plugin lap completed", fmt.Errorf("invalid lap packet"))
+		return
+	}
+	s.sendPluginPacket(packet)
+}
+
+func (s *Server) sendPluginCollision(event *protocol.ClientEvent) error {
+	packet, err := protocol.MarshalUDPCollisionEvent(event)
+	if err != nil {
+		return err
+	}
+	s.sendPluginPacket(packet)
+	return nil
 }
 
 func (s *Server) sendPluginPacket(packet []byte) {

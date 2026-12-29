@@ -28,15 +28,19 @@ func (s *Server) sendInitialState(client *TCPClient) error {
 	if client == nil || client.Car == nil {
 		return ErrNotConnected
 	}
-	cars := s.carListCars()
+	s.mu.Lock()
+	cars := s.ensureSessionResultLocked()
+	entries := s.leaderboardEntriesLocked(cars)
+	grip := s.dynamicGripValueLocked()
+	s.mu.Unlock()
 
 	drivers := &protocol.DriverListMessage{Entries: make([]protocol.DriverListEntry, 0, len(cars))}
 	settings := &protocol.CarSettingsMessage{Entries: make([]protocol.CarSettingsEntry, 0, len(cars))}
 	leaderboard := &protocol.LapCompletedServer{
 		SessionID:     0xFF,
 		Count:         byte(len(cars)),
-		Entries:       make([]protocol.LapResultEntry, 0, len(cars)),
-		TrailingFloat: s.dynamicGripValue(),
+		Entries:       entries,
+		TrailingFloat: grip,
 	}
 	for _, car := range cars {
 		drivers.Entries = append(drivers.Entries, protocol.DriverListEntry{
@@ -48,22 +52,8 @@ func (s *Server) sendInitialState(client *TCPClient) error {
 			Ballast:    car.ballast,
 			Restrictor: car.restrictor,
 		})
-		lap := noLapTime
-		var cuts uint16
-		var flag byte
-		if car.hasLap {
-			lap = car.bestLap
-			cuts = car.bestLapCuts
-			flag = car.bestLapFlag
-		}
-		leaderboard.Entries = append(leaderboard.Entries, protocol.LapResultEntry{
-			SessionID: car.sessionID,
-			EntryU32:  lap,
-			EntryU16:  cuts,
-			EntryFlag: flag,
-		})
 	}
-	leaderboard.Count = byte(len(leaderboard.Entries))
+	leaderboard.Count = byte(len(cars))
 
 	messages := make([][]byte, 0, 5+len(cars)*2)
 	packet, err := protocol.MarshalDriverListMessage(drivers)
@@ -85,7 +75,7 @@ func (s *Server) sendInitialState(client *TCPClient) error {
 	for _, car := range cars {
 		packet, err = protocol.MarshalP2PServerMessage(car.sessionID, &protocol.P2PMessage{
 			Count:   car.p2pCount,
-			Control: car.p2pControl,
+			Control: 0,
 		})
 		if err != nil {
 			return err

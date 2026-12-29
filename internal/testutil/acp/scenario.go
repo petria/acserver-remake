@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -115,6 +116,19 @@ func (r *recorder) readUDP(timeout time.Duration) ([]byte, error) {
 func (r *recorder) drainTCP(wait time.Duration) error {
 	for {
 		_, err := r.readTCP(wait)
+		if err == nil {
+			continue
+		}
+		if isTimeout(err) {
+			return nil
+		}
+		return err
+	}
+}
+
+func (r *recorder) drainUDP(wait time.Duration) error {
+	for {
+		_, err := r.readUDP(wait)
 		if err == nil {
 			continue
 		}
@@ -459,8 +473,29 @@ func runReconnect(ctx context.Context, clients []*Client, recorders []*recorder,
 
 func runMulti(recorders []*recorder) error {
 	for i, recorder := range recorders {
-		if err := prepareClient(recorder, i); err != nil {
+		if err := prepareClientWithTyre(recorder, i, false); err != nil {
 			return err
+		}
+	}
+	if len(recorders) > 1 {
+		tyreMessage := &protocol.TyreCompoundMessage{Compound: "SV"}
+		tyre, err := protocol.MarshalTyreCompoundMessage(tyreMessage)
+		if err != nil {
+			return err
+		}
+		if err := recorders[0].sendTCP(tyre); err != nil {
+			return err
+		}
+		relay, err := recorders[1].readTCP(DefaultTimeout)
+		if err != nil {
+			return err
+		}
+		want, err := protocol.MarshalTyreCompoundServerMessage(0, tyreMessage)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(relay, want) {
+			return fmt.Errorf("acp: tyre relay = %x, want %x", relay, want)
 		}
 	}
 	for sender := range recorders {
@@ -485,6 +520,10 @@ func runMulti(recorders []*recorder) error {
 // chat traffic: car lists, initial P2P, zero P2P, UDP association, first
 // update, ping, and initial-state drain.
 func prepareClient(recorder *recorder, index int) error {
+	return prepareClientWithTyre(recorder, index, true)
+}
+
+func prepareClientWithTyre(recorder *recorder, index int, includeTyre bool) error {
 	if err := recorder.connect(DefaultConnectionRequest(index)); err != nil {
 		return err
 	}
@@ -494,18 +533,22 @@ func prepareClient(recorder *recorder, index int) error {
 	if err := recorder.sendP2P(0xFFFF, 0); err != nil {
 		return err
 	}
-	tyre, err := protocol.MarshalTyreCompoundMessage(&protocol.TyreCompoundMessage{Compound: "SV"})
-	if err != nil {
-		return err
-	}
-	if err := recorder.sendTCP(tyre); err != nil {
-		return err
-	}
 	zeroP2P, err := protocol.MarshalP2PMessage(&protocol.P2PMessage{Count: 0, Control: 0})
 	if err != nil {
 		return err
 	}
-	if err := recorder.sendTCPBatch(tyre, zeroP2P); err != nil {
+	if includeTyre {
+		tyre, err := protocol.MarshalTyreCompoundMessage(&protocol.TyreCompoundMessage{Compound: "SV"})
+		if err != nil {
+			return err
+		}
+		if err := recorder.sendTCP(tyre); err != nil {
+			return err
+		}
+		if err := recorder.sendTCPBatch(tyre, zeroP2P); err != nil {
+			return err
+		}
+	} else if err := recorder.sendTCP(zeroP2P); err != nil {
 		return err
 	}
 	if err := recorder.associateUDP(byte(index)); err != nil {
@@ -515,6 +558,12 @@ func prepareClient(recorder *recorder, index int) error {
 		return err
 	}
 	if err := recorder.answerPing(); err != nil {
+		return err
+	}
+	// Race-start timing is asynchronous and can arrive after the first ping.
+	// Observe it before closing the scenario so both implementations are
+	// compared over the same wire traffic window.
+	if err := recorder.drainUDP(600 * time.Millisecond); err != nil {
 		return err
 	}
 	if err := recorder.drainTCP(100 * time.Millisecond); err != nil {

@@ -73,6 +73,8 @@ func run(ctx context.Context, args []string) error {
 	go func() { errCh <- s.ServeTCP(ctx, tcpListener) }()
 	go func() { errCh <- s.ServeUDP(ctx, udpConn) }()
 	go s.RunSunAngle(ctx)
+	go s.RunVoteLoop(ctx)
+	go s.RunSessionStep(ctx)
 	go func() { errCh <- httpServer.Serve(httpListener) }()
 	if cfg.UDPPluginAddress != "" {
 		pluginAddress, err := net.ResolveUDPAddr("udp", fmt.Sprintf(":%d", cfg.UDPPluginLocalPort))

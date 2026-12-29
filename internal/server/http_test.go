@@ -33,6 +33,9 @@ func TestHTTPInfoAndEntry(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("INFO status = %d", recorder.Code)
 	}
+	if strings.HasSuffix(recorder.Body.String(), "\n") {
+		t.Fatal("INFO response has a trailing newline")
+	}
 	var info ServerInfo
 	if err := json.Unmarshal(recorder.Body.Bytes(), &info); err != nil {
 		t.Fatal(err)
@@ -74,38 +77,41 @@ func TestHTTPInfoAndEntry(t *testing.T) {
 func TestHTTPAuthAndReconfig(t *testing.T) {
 	handler := NewHTTPHandler(testServer())
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/ACAUTH?GUID=ks1-example", nil))
-	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "OK" {
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/ACAUTH?GUID=ks1", nil))
+	if recorder.Code != http.StatusOK || recorder.Body.String() != "OK" {
 		t.Fatalf("ACAUTH response = %d %q", recorder.Code, recorder.Body.String())
 	}
 	recorder = httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/ACAUTH?GUID=other", nil))
-	if recorder.Code != http.StatusForbidden {
-		t.Fatalf("ACAUTH denial status = %d", recorder.Code)
+	if recorder.Code != http.StatusOK || recorder.Body.String() != httpDenyResponse {
+		t.Fatalf("ACAUTH denial = %d %q", recorder.Code, recorder.Body.String())
 	}
 	recorder = httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/RECONFIG", strings.NewReader("json=%7B%7D"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	handler.ServeHTTP(recorder, req)
-	if recorder.Code != http.StatusOK {
+	if recorder.Code != http.StatusOK || recorder.Body.String() != "OK" {
 		t.Fatalf("RECONFIG status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
 	recorder = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/RECONFIG", strings.NewReader("json=not-json"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	handler.ServeHTTP(recorder, req)
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("malformed RECONFIG status = %d", recorder.Code)
+	if recorder.Code != http.StatusOK || recorder.Body.String() != "invalid character 'o' in literal null (expecting 'u')" {
+		t.Fatalf("malformed RECONFIG = %d %q", recorder.Code, recorder.Body.String())
 	}
 }
 
-func TestPartialHTTPRoutesAreExplicit(t *testing.T) {
+func TestHTTPRoutesRejectPickupMode(t *testing.T) {
 	handler := NewHTTPHandler(testServer())
-	for _, route := range []string{"/SUB", "/UNSUB", "/CANJOIN"} {
+	for _, route := range []string{
+		"/SUB|car_a|Skin|Name|Team|guid-new|",
+		"/UNSUB|guid-a",
+	} {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, route, nil))
-		if recorder.Code != http.StatusNotImplemented {
-			t.Fatalf("%s status = %d", route, recorder.Code)
+		if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "FAILED_PICKUP" {
+			t.Fatalf("%s response = %d %q", route, recorder.Code, recorder.Body.String())
 		}
 	}
 }
@@ -116,6 +122,9 @@ func TestHTTPJSONCars(t *testing.T) {
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/JSON%7Cguid-a", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("JSON status = %d", recorder.Code)
+	}
+	if strings.HasSuffix(recorder.Body.String(), "\n") {
+		t.Fatal("JSON response has a trailing newline")
 	}
 	var response jsonCarResponse
 	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
@@ -148,7 +157,7 @@ func TestHTTPJSONCars(t *testing.T) {
 func TestHTTPJSONCarsHonorsMaxClients(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.MaxClients = 1
-	cfg.Cars = "car_a,car_b"
+	cfg.Cars = "car_a;car_b"
 	s := New(cfg, []config.Entry{
 		{Index: 0, Model: "car_a", GUID: "guid-a"},
 		{Index: 1, Model: "car_b", GUID: "guid-b"},
