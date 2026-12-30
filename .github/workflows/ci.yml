@@ -38,9 +38,7 @@ jobs:
       - name: Validate Compose configuration
         run: docker compose -f docker-compose.yml config --quiet
       - name: Lint workflow
-        uses: rhysd/actionlint/actionlint@v1
-        with:
-          args: -color
+        uses: eifinger/actionlint-action@v1.10.2
 
   build-and-push:
     name: Build Linux AMD64 image
