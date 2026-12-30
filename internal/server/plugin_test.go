@@ -63,8 +63,10 @@ func TestPluginIntervalAndSessionControls(t *testing.T) {
 
 func TestPluginBroadcastChatUsesServerSession(t *testing.T) {
 	s, addr := pluginTestServer()
+	car := &Car{SessionID: 0, GUID: "guid-a", Connected: true}
+	s.cars[car.GUID] = car
 	var sent [][]byte
-	client := &TCPClient{Send: func(packet []byte) error {
+	client := &TCPClient{Car: car, HandshakeDone: true, Send: func(packet []byte) error {
 		sent = append(sent, append([]byte(nil), packet...))
 		return nil
 	}}

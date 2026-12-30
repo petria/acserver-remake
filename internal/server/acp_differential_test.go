@@ -182,6 +182,16 @@ func runDifferentialScenario(ctx context.Context, scenario differentialScenario,
 	}
 	defer original.Close()
 
+	// Run each server only for its own scenario. Starting both upfront lets
+	// the second server age during the first scenario and creates false
+	// ping and race-start timing differences.
+	originalResult, _ := acp.RunScenario(ctx, scenario.name, runningServerDialer(original), scenario.clients)
+	if strings.Contains(originalResult.Error, "EOF") {
+		// Let the original runtime flush a panic before stopping the process.
+		time.Sleep(250 * time.Millisecond)
+	}
+	_ = original.Close()
+
 	remakePorts, err := acp.AllocatePorts()
 	if err != nil {
 		return acp.Report{}, err
@@ -198,14 +208,12 @@ func runDifferentialScenario(ctx context.Context, scenario differentialScenario,
 	}
 	defer remake.Close()
 
-	originalResult, _ := acp.RunScenario(ctx, scenario.name, runningServerDialer(original), scenario.clients)
 	remakeResult, _ := acp.RunScenario(ctx, scenario.name, runningServerDialer(remake), scenario.clients)
-	if strings.Contains(originalResult.Error, "EOF") || strings.Contains(remakeResult.Error, "EOF") {
-		// A TCP peer can observe EOF while a server goroutine is unwinding a
-		// panic. Keep the process alive briefly so the runtime can finish and
-		// flush that panic before RunningServer.Close stops it.
+	if strings.Contains(remakeResult.Error, "EOF") {
+		// Let the remake runtime flush a panic before stopping the process.
 		time.Sleep(250 * time.Millisecond)
 	}
+	_ = remake.Close()
 	if scenario.name == acp.ScenarioRaceStart {
 		for _, result := range []acp.Result{originalResult, remakeResult} {
 			found := false

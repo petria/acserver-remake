@@ -202,9 +202,10 @@ func TestSendDuePings(t *testing.T) {
 	s.startedAt = now
 	s.clock = func() time.Time { return now }
 	car := s.CarByGUID("guid-a")
-	car.PingStarted = true
 	car.Ping = 42
 	car.UDPAddr = "127.0.0.1:12000"
+	client := &TCPClient{Car: car, HandshakeDone: true}
+	s.RegisterClient(client)
 	var packets [][]byte
 	var addresses []string
 	s.SetUDPSender(func(addr *net.UDPAddr, packet []byte) error {
@@ -228,8 +229,8 @@ func TestSendDuePings(t *testing.T) {
 	if _, err := protocol.ReadPingMessage(packet.Reader); err != nil {
 		t.Fatal(err)
 	}
-	if car.LastPingTime != 1001 {
-		t.Fatalf("last ping timestamp = %d, want 1001", car.LastPingTime)
+	if client.lastPingTime != 1001 {
+		t.Fatalf("last ping timestamp = %d, want 1001", client.lastPingTime)
 	}
 
 	car.UDPAddr = "not-an-address"

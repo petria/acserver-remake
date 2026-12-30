@@ -73,8 +73,8 @@ func (s *Server) broadcastCurrentSession() {
 		Ambient:       temperatureByte(weatherState.Ambient),
 		Road:          temperatureByte(weatherState.Road),
 		Graphics:      weatherState.Graphics,
-		WindSpeed:     weatherState.WindSpeed,
-		WindDirection: weatherState.WindDirection,
+		WindSpeed:     int16(weatherState.WindSpeed),
+		WindDirection: int16(weatherState.WindDirection),
 	}
 	for _, client := range clients {
 		sessionStart := sessionStarted.Sub(startedAt)

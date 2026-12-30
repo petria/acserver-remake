@@ -126,7 +126,7 @@ func (s *Server) StepVote() {
 	now := s.currentTime()
 	s.mu.Lock()
 	vote := s.currentVote
-	if vote == nil || now.Before(vote.deadline) {
+	if vote == nil || !now.After(vote.deadline) {
 		s.mu.Unlock()
 		return
 	}
@@ -134,7 +134,6 @@ func (s *Server) StepVote() {
 	remaining := uint32(vote.deadline.Sub(now).Milliseconds())
 	kind := vote.kind
 	target := vote.target
-	s.currentVote = nil
 	s.mu.Unlock()
 
 	if yesVotes > quorum {
@@ -150,6 +149,9 @@ func (s *Server) StepVote() {
 				}
 			}
 		}
+		s.mu.Lock()
+		s.currentVote = nil
+		s.mu.Unlock()
 		return
 	}
 	packet, err := protocol.MarshalVoteTimeout(remaining)
@@ -158,6 +160,9 @@ func (s *Server) StepVote() {
 		return
 	}
 	s.broadcastHandshakeTCP(packet, nil)
+	s.mu.Lock()
+	s.currentVote = nil
+	s.mu.Unlock()
 }
 
 // RunVoteLoop services vote deadlines even when no game packets are arriving.

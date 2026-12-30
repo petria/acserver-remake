@@ -579,6 +579,7 @@ func (s *Server) applyLapCompletedLocked(car *Car, msg *protocol.LapCompletedCli
 		state.bestLapCuts = uint16(msg.Cuts)
 	}
 	state.lapCount++
+	s.dynamicTrack.TotalLapCount++
 	var elapsed int64
 	start := s.sessionStartTimeLocked()
 	if !start.IsZero() {

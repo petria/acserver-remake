@@ -16,8 +16,6 @@ func resetConnectionTiming(car *Car) {
 	car.Ping = 0
 	car.TimeOffset = 0
 	car.TargetTimeOffset = 0
-	car.PingStarted = false
-	car.LastPingTime = 0
 }
 
 // updatePingAverage reproduces the original 50-entry ping cache. Zero entries

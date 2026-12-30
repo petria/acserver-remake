@@ -424,7 +424,7 @@
       "status": "implemented",
       "layout": "uint32 remaining milliseconds; a negative signed remaining value is cast to uint32",
       "evidence": "main.StepVote and original-server expiry probe; internal/protocol/gameplay.go",
-      "notes": "The 10 ms vote-loop interval is an implementation choice; exact original loop timing is not proven."
+      "notes": "Vote deadlines are evaluated by the central server loop. Strict deadline behavior has focused unit coverage; untested vote and session combinations remain a compatibility limit."
     },
     {
       "id": "0x68",

@@ -28,6 +28,9 @@ func TestP2POrdinaryUpdateUsesHandshakeBroadcast(t *testing.T) {
 		incompleteSent = append(incompleteSent, append([]byte(nil), packet...))
 		return nil
 	}}
+	s.cars["sender"] = senderCar
+	s.cars["receiver"] = receiverCar
+	s.cars["incomplete"] = incompleteCar
 	s.RegisterClient(sender)
 	s.RegisterClient(receiver)
 	s.RegisterClient(incomplete)
@@ -138,12 +141,14 @@ func TestRaceStartTimingOffsetsAndThrottle(t *testing.T) {
 	s.sessionStarted = base
 	s.sessions = []Session{{Name: "Practice", Type: SessionPractice, StartTime: 0}}
 	s.currentSession = 0
-	s.lastRaceStart = base
+	s.lastRaceStart = 0
 
 	readyCar := &Car{SessionID: 3, UDPAddr: "127.0.0.1:12000", TimeOffset: 100, Ping: 42}
 	ready := &TCPClient{Car: readyCar, HandshakeDone: true}
 	waitingCar := &Car{SessionID: 4, UDPAddr: "127.0.0.1:12001"}
 	waiting := &TCPClient{Car: waitingCar, HandshakeDone: false}
+	s.cars["ready"] = readyCar
+	s.cars["waiting"] = waitingCar
 	s.RegisterClient(ready)
 	s.RegisterClient(waiting)
 

@@ -88,6 +88,65 @@ func TestHandshakeUsesOriginalOptionalSettingDefaults(t *testing.T) {
 	}
 }
 
+func TestHandshakeUsesRecoveredSessionSpawnAndClockFields(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	s := New(config.DefaultConfig(), []config.Entry{
+		{Index: 0, GUID: "guid-a", Model: "car_a"},
+		{Index: 1, GUID: "guid-b", Model: "car_b"},
+	})
+	s.startedAt = base
+	s.sessionStarted = base.Add(5 * time.Second)
+	s.clock = func() time.Time { return base.Add(10 * time.Second) }
+	s.sessions = []Session{
+		{Name: "Book", Type: SessionBook, Time: 1},
+		{Name: "Practice", Type: SessionPractice, Time: 10, StartTime: 2000},
+		{Name: "Race", Type: SessionRace, Time: 20, Laps: 3},
+	}
+	s.currentSession = 1
+	s.currentResult = &sessionResult{
+		order:       []byte{1, 0},
+		bestLapRank: []byte{1, 0},
+	}
+
+	car := s.CarByGUID("guid-a")
+	if car == nil {
+		t.Fatal("test car was not initialized")
+	}
+	payload, err := s.marshalHandshake(car)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet, err := protocol.NewPacket(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := protocol.ReadHandshakeMessage(packet.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msg.Sessions) != 2 || msg.Sessions[0].Type != 1 || msg.Sessions[1].Type != 3 {
+		t.Fatalf("handshake sessions = %#v, want BOOK omitted", msg.Sessions)
+	}
+	if msg.SpawnPosition != 1 {
+		t.Fatalf("spawn position = %d, want ranked position 1 (cars=%d rank=%v car=%#v)", msg.SpawnPosition, len(s.cars), s.currentResult.bestLapRank, car)
+	}
+	if msg.SessionTime != 8000 || msg.CurrentTime != 10000 {
+		t.Fatalf("handshake clocks = session %d current %d, want 8000 and 10000", msg.SessionTime, msg.CurrentTime)
+	}
+}
+
+func TestHandshakeSpawnFallsBackToSessionIDWhenRankingDoesNotCoverCars(t *testing.T) {
+	s := New(config.DefaultConfig(), []config.Entry{{Index: 7, GUID: "guid", Model: "car"}})
+	s.currentResult = &sessionResult{bestLapRank: []byte{0, 1}}
+	car := s.CarByGUID("guid")
+	if car == nil {
+		t.Fatal("test car was not initialized")
+	}
+	if got := s.spawnPosition(car); got != 7 {
+		t.Fatalf("spawn position = %d, want session ID 7 (cars=%d rank=%v car=%#v)", got, len(s.cars), s.currentResult.bestLapRank, car)
+	}
+}
+
 func TestInitialStateAndSessionValidation(t *testing.T) {
 	s := New(config.DefaultConfig(), []config.Entry{{Index: 0, GUID: "guid-a", Model: "car_a"}})
 	if err := s.sendInitialState(nil); !errors.Is(err, ErrNotConnected) {

@@ -45,6 +45,8 @@ func run(ctx context.Context, args []string) error {
 	}
 	s := server.New(cfg, entries)
 	s.SetLogger(log.New(os.Stdout, "acserver: ", log.LstdFlags))
+	s.EnableCentralLoop()
+	s.PrepareInitialSession()
 
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -73,10 +75,10 @@ func run(ctx context.Context, args []string) error {
 	errCh := make(chan error, 4)
 	go func() { errCh <- s.ServeTCP(ctx, tcpListener) }()
 	go func() { errCh <- s.ServeUDP(ctx, udpConn) }()
-	go s.RunSunAngle(ctx)
-	go s.RunVoteLoop(ctx)
-	go s.RunSessionStep(ctx)
 	go func() { errCh <- httpServer.Serve(httpListener) }()
+	// Complete initial session startup before plugin initialization. The
+	// plugin listener sends its version and current-session snapshot.
+	s.StartInitialSession()
 	if cfg.UDPPluginAddress != "" {
 		pluginAddress, err := net.ResolveUDPAddr("udp", fmt.Sprintf(":%d", cfg.UDPPluginLocalPort))
 		if err != nil {
@@ -89,6 +91,7 @@ func run(ctx context.Context, args []string) error {
 		defer pluginConn.Close()
 		go func() { errCh <- s.ServePluginUDP(ctx, pluginConn) }()
 	}
+	go s.RunServerLoop(ctx)
 	if cfg.RegisterToLobby {
 		go s.RunLobby(ctx, server.NewLobbyClientForServer("", s), time.Minute)
 	}

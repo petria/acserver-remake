@@ -13,6 +13,7 @@ const (
 
 	ClientEventCollisionCar = 10
 	ClientEventCollisionEnv = 11
+	ClientEventBroadcast    = 12
 )
 
 const minClientEventSize = 1 + 4 + 3*4 + 3*4
@@ -61,10 +62,12 @@ func ReadClientEvent(r *Reader) (*ClientEvent, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !validClientEventType(eventType) {
-		return nil, fmt.Errorf("protocol: unknown client event type 0x%02X", eventType)
-	}
 	event := &ClientEvent{Type: eventType}
+	if !validClientEventType(eventType) {
+		// The original TCP loop consumes only the type byte for broadcast and
+		// unknown events. Any following byte is the next event's type.
+		return event, nil
+	}
 	if eventType == ClientEventCollisionCar {
 		if event.OtherCarID, err = r.ReadByte(); err != nil {
 			return nil, err
@@ -83,7 +86,7 @@ func ReadClientEvents(r *Reader) ([]ClientEvent, error) {
 	if err != nil {
 		return nil, err
 	}
-	if int(count) > MaxPacketSize/minClientEventSize {
+	if int(count) > r.Remaining() {
 		return nil, fmt.Errorf("protocol: invalid client event count %d", count)
 	}
 	events := make([]ClientEvent, int(count))
@@ -107,14 +110,16 @@ func MarshalClientEvents(events []ClientEvent) ([]byte, error) {
 		w.WriteUint16(uint16(len(events)))
 		for i := range events {
 			event := &events[i]
-			if !validClientEventType(event.Type) {
+			if !validClientEventType(event.Type) && event.Type != ClientEventBroadcast {
 				return fmt.Errorf("protocol: unknown client event type 0x%02X", event.Type)
 			}
 			_ = w.WriteByte(event.Type)
 			if event.Type == ClientEventCollisionCar {
 				_ = w.WriteByte(event.OtherCarID)
 			}
-			writeClientEventFields(w, event)
+			if validClientEventType(event.Type) {
+				writeClientEventFields(w, event)
+			}
 		}
 		return nil
 	})

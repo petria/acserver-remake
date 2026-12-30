@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"net"
 	"strings"
 	"sync"
@@ -30,15 +31,12 @@ type Car struct {
 	Ready             bool
 	UDPAddr           string
 	LastUpdate        protocol.CarUpdate
-	PluginLastUpdate  time.Time
 	LastSeen          time.Time
 	Ping              int64
-	LastPingTime      int64
 	TimeOffset        int64
 	TargetTimeOffset  int64
 	PingCache         [50]int64
 	PingCacheIndex    int
-	PingStarted       bool
 	P2PCount          uint16
 	P2PControl        byte
 	BestLap           uint32
@@ -60,8 +58,36 @@ type WeatherState struct {
 	Ambient       float32
 	Road          float32
 	Graphics      string
-	WindSpeed     int16
-	WindDirection int16
+	WindSpeed     int
+	WindDirection int
+}
+
+// dynamicTrackState mirrors main.DynamicTrackDef. TotalLapCount is the
+// original server's lap counter, not the per-car result lap count.
+type dynamicTrackState struct {
+	Enabled          bool
+	BaseGrip         float32
+	SessionStartGrip float32
+	GripPerLap       float32
+	RandomGrip       float32
+	SessionTransfer  float32
+	TotalLapCount    int32
+}
+
+type windSettingsDef struct {
+	BaseSpeedMin       int
+	BaseSpeedMax       int
+	BaseDirection      int
+	VariationDirection int
+}
+
+type weatherSettingsDef struct {
+	GraphicsName     string
+	BaseAmbient      float32
+	BaseRoad         float32
+	VariationAmbient float32
+	VariationRoad    float32
+	Wind             windSettingsDef
 }
 
 // SessionType is the public session number used by ACP and the lobby.
@@ -114,6 +140,9 @@ type TCPClient struct {
 	Pickup        bool
 	Admin         bool
 	HandshakeDone bool
+	queueTCP      bool
+	closeChan     chan bool
+	lastPingTime  int64
 	Send          func([]byte) error
 	Close         func() error
 	sendMu        sync.Mutex
@@ -130,7 +159,7 @@ type Server struct {
 	currentSession            int
 	startedAt                 time.Time
 	sessionStarted            time.Time
-	lastRaceStart             time.Time
+	lastRaceStart             int64
 	realtimeInterval          uint16
 	udpSender                 func(*net.UDPAddr, []byte) error
 	pluginSender              func(*net.UDPAddr, []byte) error
@@ -139,11 +168,29 @@ type Server struct {
 	blacklistPath             string
 	connectionInProcess       int
 	logger                    *log.Logger
+	random                    *rand.Rand
 	randomSeed                uint32
 	dynamicGrip               float32
+	dynamicTrack              dynamicTrackState
+	dynamicTrackConfigured    bool
 	weather                   WeatherState
+	weatherSettings           []weatherSettingsDef
+	weatherSettingsRequired   bool
 	drsZones                  []protocol.DRSZone
 	initialStateSent          map[*TCPClient]struct{}
+	tcpEvents                 chan tcpMessage
+	tcpQueueDone              chan struct{}
+	tcpQueueEnabled           bool
+	tcpLoopRunning            bool
+	centralLoop               bool
+	loopRunning               bool
+	udpEvents                 chan udpMessage
+	udpQueueDone              chan struct{}
+	pluginEvents              chan pluginMessage
+	pluginQueueDone           chan struct{}
+	lastSunAngleUpdate        int64
+	currentSunAngle           float32
+	lastPluginPositionUpdate  int64
 	currentVote               *voteState
 	removedEntries            map[string]struct{}
 	checksums                 []checksumDefinition
@@ -167,26 +214,32 @@ type Server struct {
 func New(cfg config.Config, entries []config.Entry) *Server {
 	now := time.Now()
 	s := &Server{
-		cfg:              cfg,
-		entries:          append([]config.Entry(nil), entries...),
-		cars:             make(map[string]*Car),
-		clients:          make(map[*TCPClient]struct{}),
-		initialStateSent: make(map[*TCPClient]struct{}),
-		removedEntries:   make(map[string]struct{}),
-		blacklist:        make(map[string]struct{}),
-		blacklistPath:    "blacklist.txt",
-		logger:           log.New(io.Discard, "", 0),
-		startedAt:        now,
-		lastRaceStart:    now,
-		resultsDir:       "results",
-		clock:            time.Now,
+		cfg:                     cfg,
+		entries:                 append([]config.Entry(nil), entries...),
+		cars:                    make(map[string]*Car),
+		clients:                 make(map[*TCPClient]struct{}),
+		initialStateSent:        make(map[*TCPClient]struct{}),
+		removedEntries:          make(map[string]struct{}),
+		blacklist:               make(map[string]struct{}),
+		blacklistPath:           "blacklist.txt",
+		logger:                  log.New(io.Discard, "", 0),
+		startedAt:               now,
+		resultsDir:              "results",
+		clock:                   time.Now,
+		random:                  rand.New(rand.NewSource(int64(now.Minute()))),
+		dynamicGrip:             1,
+		weatherSettingsRequired: cfg.Raw != nil,
 	}
 	s.sessions = makeSessions(cfg.Sessions)
 	s.sessionStarted = now
-	s.randomSeed = newRandomSeed()
-	s.dynamicGrip = initialDynamicGrip(cfg, s.randomSeed)
-	s.weather = makeWeatherState(cfg, s.randomSeed)
+	s.weather = WeatherState{Ambient: 15, Road: 15, Graphics: "3_clear"}
+	s.dynamicTrack, s.dynamicTrackConfigured = loadDynamicTrackState(cfg)
+	s.dynamicTrackOnNewSessionLocked(0)
 	s.drsZones = loadDRSZones(cfg)
+	s.weatherSettings = loadWeatherSettings(cfg)
+	s.updateWeatherLocked()
+	s.randomSeed = s.random.Uint32()
+	s.dynamicGrip = s.currentDynamicGripLocked()
 	for _, entry := range entries {
 		key := entry.GUID
 		if key == "" {
@@ -405,8 +458,6 @@ func (s *Server) UnregisterClient(client *TCPClient) {
 		}
 		client.Car.Conn = nil
 		client.Car.Connected = false
-		client.Car.PingStarted = false
-		client.Car.LastPingTime = 0
 	}
 	s.mu.Unlock()
 }

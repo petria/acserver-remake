@@ -21,7 +21,7 @@ func TestPluginKickIDCommandBroadcastsWithoutClosingClient(t *testing.T) {
 	car.Connected = true
 	closed := false
 	var sent [][]byte
-	client := &TCPClient{Car: car, Send: func(packet []byte) error {
+	client := &TCPClient{Car: car, HandshakeDone: true, Send: func(packet []byte) error {
 		sent = append(sent, append([]byte(nil), packet...))
 		return nil
 	}, Close: func() error {
@@ -103,6 +103,7 @@ func TestPluginKickIDCommandLeavesLoopbackTCPOpen(t *testing.T) {
 	if response := client.readTCP(); len(response) == 0 {
 		t.Fatal("empty connection response")
 	}
+	s.findCarBySessionID(0).Conn.HandshakeDone = true
 
 	writer := protocol.NewWriter()
 	_ = writer.WriteByte(0xD1)

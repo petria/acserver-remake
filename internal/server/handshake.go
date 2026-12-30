@@ -226,7 +226,20 @@ func (s *Server) marshalHandshake(car *Car) ([]byte, error) {
 	}
 	cfg := s.Config()
 	sessions := s.Sessions()
+	filteredSessions := make([]Session, 0, len(sessions))
+	for _, session := range sessions {
+		if session.Type == SessionBook {
+			continue
+		}
+		filteredSessions = append(filteredSessions, session)
+	}
+	sessions = filteredSessions
 	current := s.CurrentSession()
+	nowMilliseconds := s.millisecondsAt(s.currentTime())
+	sessionStart := current.StartTime
+	if sessionStart == 0 && !s.sessionStarted.IsZero() {
+		sessionStart = s.millisecondsAt(s.sessionStarted)
+	}
 	w := protocol.NewWriter()
 	_ = w.WriteByte(protocol.MsgHandshake)
 	if err := w.WriteStringW(cfg.Name); err != nil {
@@ -282,8 +295,8 @@ func (s *Server) marshalHandshake(car *Car) ([]byte, error) {
 	w.WriteUint16(uint16(current.Time))
 	w.WriteUint16(uint16(current.Laps))
 	w.WriteFloat32(s.dynamicGripValue())
-	_ = w.WriteByte(car.SessionID)
-	w.WriteInt64(s.signedMillisecondsSince(s.sessionStarted))
+	_ = w.WriteByte(s.spawnPosition(car))
+	w.WriteInt64(nowMilliseconds - sessionStart)
 
 	s.mu.RLock()
 	checksumPaths := make([]string, len(s.checksums))
@@ -301,8 +314,28 @@ func (s *Server) marshalHandshake(car *Car) ([]byte, error) {
 		return nil, err
 	}
 	w.WriteUint32(s.randomSeedValue())
-	w.WriteUint32(s.millisecondsSince(s.startedAt))
+	w.WriteUint32(uint32(nowMilliseconds))
 	return w.Bytes(), nil
+}
+
+// spawnPosition reproduces the original handshake's ranked position when the
+// result ranking covers the same number of cars as the server car list. If the
+// ranking does not cover the list, the original uses the car session ID.
+func (s *Server) spawnPosition(car *Car) byte {
+	if car == nil {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.currentResult == nil || len(s.cars) != len(s.currentResult.bestLapRank) {
+		return car.SessionID
+	}
+	for index, sessionID := range s.currentResult.bestLapRank {
+		if sessionID == car.SessionID {
+			return byte(index)
+		}
+	}
+	return 0
 }
 
 func (s *Server) sendHandshake(client *TCPClient) error {

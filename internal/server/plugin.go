@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"sort"
 	"time"
 
 	"acserver/internal/protocol"
@@ -19,6 +18,11 @@ var (
 )
 
 const PluginProtocolVersion byte = 0x04
+
+type pluginMessage struct {
+	addr    *net.UDPAddr
+	payload []byte
+}
 
 // pluginRequestReader reproduces the original plugin decoder's treatment of
 // malformed requests. Numeric reads ignore errors and leave their zero value,
@@ -175,16 +179,35 @@ func (s *Server) runPluginUpdates(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			cars := s.Cars()
-			sort.Slice(cars, func(i, j int) bool { return cars[i].SessionID < cars[j].SessionID })
-			for _, car := range cars {
-				snapshot, ok := s.pluginCarSnapshot(car)
-				if !ok || !snapshot.Connected || snapshot.LastSeen.IsZero() {
-					continue
-				}
-				s.sendPluginCarUpdate(car)
-			}
+			s.stepPluginUpdates(s.currentTime())
 		}
+	}
+}
+
+func (s *Server) stepPluginUpdates(now time.Time) {
+	s.mu.Lock()
+	if s.pluginSender == nil {
+		s.mu.Unlock()
+		return
+	}
+	nowMilliseconds := s.millisecondsAt(now)
+	interval := int64(s.realtimeInterval)
+	if interval == 0 || nowMilliseconds-s.lastPluginPositionUpdate <= interval {
+		s.mu.Unlock()
+		return
+	}
+	snapshots := make([]Car, 0, len(s.cars))
+	for _, key := range s.sortedCarKeysLocked() {
+		car := s.cars[key]
+		if car == nil || car.Conn == nil || !car.Conn.HandshakeDone {
+			continue
+		}
+		snapshots = append(snapshots, *car)
+	}
+	s.lastPluginPositionUpdate = nowMilliseconds
+	s.mu.Unlock()
+	for i := range snapshots {
+		s.sendPluginCarUpdateSnapshot(snapshots[i])
 	}
 }
 
@@ -219,6 +242,8 @@ func (s *Server) NextSession() {
 	}
 	now := s.currentTime()
 	s.mu.Lock()
+	s.currentSunAngle = s.cfg.SunAngle
+	s.lastSunAngleUpdate = 0
 	locked := true
 	defer func() {
 		if locked {
@@ -283,6 +308,9 @@ func (s *Server) NextSession() {
 	// even though the new result has already been reset by the time clients
 	// receive subsequent updates.
 	s.resetSessionTimingLocked(now)
+	s.dynamicTrackOnNewSessionLocked(nextIndex)
+	s.updateWeatherLocked()
+	s.dynamicGrip = s.currentDynamicGripLocked()
 	grid := s.gridFromResultLocked()
 	s.sessions[nextIndex].Grid = grid
 
@@ -309,6 +337,8 @@ func (s *Server) RestartSession() {
 	}
 	now := s.currentTime()
 	s.mu.Lock()
+	s.currentSunAngle = s.cfg.SunAngle
+	s.lastSunAngleUpdate = 0
 	locked := true
 	defer func() {
 		if locked {
@@ -320,10 +350,47 @@ func (s *Server) RestartSession() {
 		previous = s.previousResults[len(s.previousResults)-1]
 	}
 	s.resetSessionTimingLocked(now)
+	s.dynamicTrack.TotalLapCount = 0
+	s.dynamicGrip = s.currentDynamicGripLocked()
 	s.resetSessionResultLocked(previous)
 	s.sessions[s.currentSession].Grid = s.gridFromResultLocked()
 	s.mu.Unlock()
 	locked = false
+	s.broadcastCurrentSession()
+	s.sendPluginNewSession()
+}
+
+// PrepareInitialSession clears the session start before the executable opens
+// its listeners. The original can accept a connection during this interval;
+// its handshake then uses the server clock with a zero session start.
+func (s *Server) PrepareInitialSession() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessionStarted = time.Time{}
+	for index := range s.sessions {
+		s.sessions[index].StartTime = 0
+		s.sessions[index].EndTime = 0
+	}
+}
+
+// StartInitialSession performs the original NextSession initialization after
+// the listeners exist. It deliberately does not advance the configured session
+// index; the original initial NextSession selects index zero from -1.
+func (s *Server) StartInitialSession() {
+	now := s.currentTime()
+	s.mu.Lock()
+	if len(s.sessions) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	s.currentSunAngle = s.cfg.SunAngle
+	s.lastSunAngleUpdate = 0
+	s.resetSessionTimingLocked(now)
+	s.dynamicTrackOnNewSessionLocked(s.currentSession)
+	s.updateWeatherLocked()
+	s.dynamicGrip = s.currentDynamicGripLocked()
+	s.resetSessionResultLocked(nil)
+	s.mu.Unlock()
 	s.broadcastCurrentSession()
 	s.sendPluginNewSession()
 }
@@ -401,7 +468,15 @@ func (s *Server) ServePluginUDP(ctx context.Context, conn *net.UDPConn) error {
 		_, err := conn.WriteToUDP(packet, addr)
 		return err
 	})
+	defer s.SetPluginSender(nil)
 	s.sendPluginInitialState()
+	if s.isCentralLoop() {
+		return s.servePluginQueued(ctx, conn)
+	}
+	return s.servePluginDirect(ctx, conn)
+}
+
+func (s *Server) servePluginDirect(ctx context.Context, conn *net.UDPConn) error {
 	updateContext, cancelUpdates := context.WithCancel(ctx)
 	updatesDone := make(chan struct{})
 	go func() {
@@ -411,7 +486,6 @@ func (s *Server) ServePluginUDP(ctx context.Context, conn *net.UDPConn) error {
 	defer func() {
 		cancelUpdates()
 		<-updatesDone
-		s.SetPluginSender(nil)
 	}()
 	done := make(chan struct{})
 	defer close(done)
@@ -446,6 +520,62 @@ func (s *Server) ServePluginUDP(ctx context.Context, conn *net.UDPConn) error {
 				s.logError("plugin response", err)
 			}
 		}
+	}
+}
+
+func (s *Server) servePluginQueued(ctx context.Context, conn *net.UDPConn) error {
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-done:
+		}
+	}()
+	buffer := make([]byte, protocol.MaxPacketSize)
+	for {
+		n, addr, err := conn.ReadFromUDP(buffer)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		s.enqueuePluginMessage(addr, buffer[:n])
+	}
+}
+
+func (s *Server) enqueuePluginMessage(addr *net.UDPAddr, payload []byte) {
+	s.mu.RLock()
+	events := s.pluginEvents
+	done := s.pluginQueueDone
+	central := s.centralLoop
+	s.mu.RUnlock()
+	if !central || events == nil {
+		return
+	}
+	message := pluginMessage{addr: cloneUDPAddr(addr), payload: append([]byte(nil), payload...)}
+	select {
+	case events <- message:
+	case <-done:
+	}
+}
+
+func (s *Server) sendPluginErrorResponseTo(sender func(*net.UDPAddr, []byte) error, addr *net.UDPAddr, cause error) {
+	if sender == nil || addr == nil || cause == nil {
+		return
+	}
+	if err := s.pluginSourceAllowed(addr); err != nil {
+		return
+	}
+	packet, err := protocol.MarshalProtocolError(cause.Error())
+	if err != nil {
+		s.logError("plugin protocol error", err)
+		return
+	}
+	if err := sender(addr, packet); err != nil {
+		s.logError("plugin error response", err)
 	}
 }
 

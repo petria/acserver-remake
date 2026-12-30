@@ -58,6 +58,8 @@ func TestTCPListenerFraming(t *testing.T) {
 
 func TestUDPListenerCarUpdatePing(t *testing.T) {
 	s := New(config.DefaultConfig(), []config.Entry{{Index: 0, GUID: "guid-a"}})
+	car := s.CarByGUID("guid-a")
+	s.RegisterClient(&TCPClient{Car: car, HandshakeDone: true})
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
 	if err != nil {
 		t.Fatal(err)

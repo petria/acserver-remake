@@ -37,7 +37,7 @@ The UDP plugin `0x37` EndSession packet contains a wide string with the saved re
 
 Accepted `0x49` lap packets are sent to handshake-complete game clients and UDP plugins. The plugin layout includes the leaderboard count byte used by stracker.
 
-The game TCP `0x82` client-event packet starts with a little-endian `uint16` event count. A car collision uses subtype `10` and includes the other car ID. An environment collision uses subtype `11` and omits that ID. Both include impact speed, world position and relative position. The reporting car ID comes from the TCP connection.
+The game TCP `0x82` client-event packet starts with a little-endian `uint16` event count. A car collision uses subtype `10` and includes the other car ID. An environment collision uses subtype `11` and omits that ID. Both include impact speed, world position and relative position. The reporting car ID comes from the TCP connection. Recovered subtype `12` behavior broadcasts `0x82 0x0C <sessionID> 0x00` without collision fields. Unknown event types are ignored by the server loop rather than rejecting the whole batch.
 
 The UDP plugin `0x82` collision packet contains one uncounted event. It includes the reporting car ID and uses the same collision subtypes and floating-point fields. The server also stores these events in the result JSON `Events` array.
 
@@ -50,11 +50,15 @@ The original and remake were compared through isolated loopback plugin listeners
 - Listener startup sends the version response `0x38` followed by the current-session notification `0x32`.
 - Plugin requests accept the fixed-size zero-padded datagrams used by the SDK example. Trailing bytes are ignored. Numeric read errors leave zero values, matching the original decoder; unknown plugin identifiers are ignored.
 - Private plugin chat `0xCA` sends the game `0x47` message with session ID `0xFF`. A disconnected car is a no-op. Broadcast plugin chat uses the same session ID.
-- Realtime `0x35` updates repeat at the requested interval for connected cars with a received update.
+- Realtime `0x35` updates use one global interval and timestamp, with cars emitted in session order for connected cars with a received update.
 - An explicit TCP `0x43` disconnect emits plugin `0x34` when the car was connected. TCP EOF unregisters the client without emitting `0x34`.
 - An explicit `SESSION_START=0` remains `0.0` in the trailing dynamic-grip float of `0x49`; an unset value retains the default `1.0`. Road temperature is ambient temperature plus the road base and variation.
+- Dynamic-track variation uses `RANDOMNESS*(2*Float32()-1)`. Session zero resets from `SESSION_START` and clears the lap counter. Later sessions blend the previous clamped grip using `SESSION_TRANSFER` and apply the same variation. Disabled dynamic track reports grip `1.0`.
+- Weather settings are read contiguously from `WEATHER_0` until the first missing section. Updates select a section, draw ambient and road temperatures, draw wind speed when the configured range is positive, draw direction variation when present, and always draw the direction sign. Direction wrapping adds or subtracts 360 once. A parsed configuration without `WEATHER_0` reproduces the original `Intn(0)` panic.
 
 These are targeted compatibility checks, not proof that every plugin race, session-transition, or multi-client edge case is identical.
+
+The executable central loop drains queued UDP and TCP input before session, car, ping, sun-angle, race-start, plugin, and vote steps. This ordering is covered by focused unit tests and the sequential original-versus-remake matrix.
 
 ## Administrator chat
 

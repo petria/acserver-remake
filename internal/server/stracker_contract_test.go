@@ -251,7 +251,7 @@ func TestStrackerAdminKickAndBanContract(t *testing.T) {
 			s, addr, _ := newStrackerContractServer(t)
 			car := s.findCarBySessionID(1)
 			var gamePackets [][]byte
-			client := &TCPClient{Car: car, Send: func(packet []byte) error {
+			client := &TCPClient{Car: car, HandshakeDone: true, Send: func(packet []byte) error {
 				gamePackets = append(gamePackets, append([]byte(nil), packet...))
 				return nil
 			}}
@@ -280,7 +280,7 @@ func TestStrackerDirectKickContract(t *testing.T) {
 	s, addr, _ := newStrackerContractServer(t)
 	car := s.findCarBySessionID(1)
 	var gamePackets [][]byte
-	client := &TCPClient{Car: car, Send: func(packet []byte) error {
+	client := &TCPClient{Car: car, HandshakeDone: true, Send: func(packet []byte) error {
 		gamePackets = append(gamePackets, append([]byte(nil), packet...))
 		return nil
 	}}

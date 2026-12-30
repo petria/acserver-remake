@@ -430,6 +430,7 @@ func TestTCPChatAndSectorBroadcast(t *testing.T) {
 	}}
 	receiver.Car = &Car{SessionID: 1}
 	receiver.HandshakeDone = true
+	s.cars[receiver.Car.GUID] = receiver.Car
 	s.RegisterClient(sender)
 	s.RegisterClient(receiver)
 	chat := &protocol.ChatMessage{SessionID: 0, Text: "hello"}
@@ -492,16 +493,18 @@ func TestUDPFirstUpdateAndPing(t *testing.T) {
 	if car.UDPAddr != addr.String() || car.LastUpdate.EngineRPM != 5000 {
 		t.Fatalf("UDP car = %#v", car)
 	}
-	if car.LastPingTime != 0 {
-		t.Fatalf("first ping timestamp = %d, want zero", car.LastPingTime)
+	client := &TCPClient{Car: car, HandshakeDone: true}
+	s.RegisterClient(client)
+	if client.lastPingTime != 0 {
+		t.Fatalf("first ping timestamp = %d, want zero", client.lastPingTime)
 	}
 	now = now.Add(1001 * time.Millisecond)
 	s.sendDuePings()
 	if len(packets) != 1 || packets[0][0] != protocol.MsgPing {
 		t.Fatalf("due ping packets = %#v", packets)
 	}
-	if car.LastPingTime != 1001 {
-		t.Fatalf("last ping timestamp = %d, want 1001", car.LastPingTime)
+	if client.lastPingTime != 1001 {
+		t.Fatalf("last ping timestamp = %d, want 1001", client.lastPingTime)
 	}
 	packet, _ := protocol.NewPacket(packets[0])
 	ping, err := protocol.ReadPingMessage(packet.Reader)

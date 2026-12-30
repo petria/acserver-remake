@@ -176,19 +176,24 @@ func TestPluginExplicitDisconnectEmitsConnectionClosed(t *testing.T) {
 
 func TestPluginRealtimeUpdateAndThrottle(t *testing.T) {
 	s, _ := pluginTestServer()
+	base := time.Unix(1000, 0)
+	s.startedAt = base
 	car := &Car{SessionID: 2, GUID: "guid-a", LastUpdate: protocol.CarUpdate{
 		Pos: protocol.Vec3f{X: 1, Y: 2, Z: 3}, Velocity: protocol.Vec3f{X: 4, Y: 5, Z: 6},
 		Gear: 3, EngineRPM: 5000, NormalizedPos: 0.5,
 	}}
 	s.cars[car.GUID] = car
+	client := &TCPClient{Car: car, HandshakeDone: true}
+	s.RegisterClient(client)
 	s.realtimeInterval = 200
 	var sent [][]byte
 	s.SetPluginSender(func(_ *net.UDPAddr, packet []byte) error {
 		sent = append(sent, append([]byte(nil), packet...))
 		return nil
 	})
-	s.sendPluginCarUpdate(car)
-	s.sendPluginCarUpdate(car)
+	now := base.Add(time.Second)
+	s.stepPluginUpdates(now)
+	s.stepPluginUpdates(now)
 	if len(sent) != 1 {
 		t.Fatalf("throttled packets = %d", len(sent))
 	}
@@ -217,8 +222,11 @@ func TestPluginRealtimeUpdateAndThrottle(t *testing.T) {
 	if err := r.Finish(); err != nil {
 		t.Fatal(err)
 	}
-	car.PluginLastUpdate = time.Now().Add(-time.Second)
-	s.sendPluginCarUpdate(car)
+	s.stepPluginUpdates(now.Add(200 * time.Millisecond))
+	if len(sent) != 1 {
+		t.Fatalf("packets at the exact interval boundary = %d, want 1", len(sent))
+	}
+	s.stepPluginUpdates(now.Add(201 * time.Millisecond))
 	if len(sent) != 2 {
 		t.Fatalf("packets after interval = %d", len(sent))
 	}

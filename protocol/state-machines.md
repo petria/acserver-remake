@@ -27,21 +27,27 @@ The `0x3E` handshake lists the files discovered by the server. The client answer
 2. The first `0x46` update stores the car status, marks the car connected, and records the endpoint.
 3. Subsequent updates replace the stored status and are broadcast to other known UDP endpoints.
 4. `0x4C` marks the car ready.
-5. The server sends `0xF9` containing a server millisecond timestamp and current ping. Ping eligibility uses server-relative time: a car is eligible when `serverTime - lastPingTime > 1000`, with `lastPingTime` initially zero. The ping loop uses `CLIENT_SEND_INTERVAL_HZ`. This allows a later car to ping immediately after the server has been up for one second; exact network phase remains timing-sensitive.
+5. The server sends `0xF9` containing a server millisecond timestamp and current ping. Ping eligibility uses server-relative time: a car is eligible when `serverTime - lastPingTime > 1000`. `lastPingTime` is initialized when the TCP connection is accepted. The central server loop evaluates this threshold in the car-step sequence, without a separate ping ticker. Exact network phase remains timing-sensitive.
 6. The client answers with `0xF8` containing the echoed server timestamp and its local timestamp. The server updates ping and time-offset state from that response.
 7. A UDP `0x4F` selector different from the current session type sends a targeted `0x4A` response over TCP. Repeated and cross-IP `0x4E` association checks are accepted, matching the original probes.
 
 If multiple cars are unassigned, the first-update association is ambiguous and returns `ErrCarNotFound`.
 
+## Server loop
+
+The executable queues TCP, UDP, and plugin network input. Each server iteration drains UDP before TCP, then performs session, car-connection, ping, sun-angle, race-start, plugin, and vote steps. Enqueueing input does not handle it immediately. The standalone loop helpers remain available for direct-mode tests and focused verification.
+
 ## Sessions
 
 Configured `PRACTICE`, `QUALIFY`, and `RACE` sections are converted into ordered session records. A configured `BOOK` section is placed first and uses public session type zero. The current session supplies the `0x4A` common fields and time-left calculation.
+
+Dynamic-track and weather state are updated during initial startup and session transitions. The original consumes random values even when dynamic track is disabled or a weather variation is zero. A parsed INI without `WEATHER_0` panics in the weather update with `invalid argument to Intn`. Synthetic `DefaultConfig` unit fixtures retain their explicit no-weather fallback.
 
 Chat `/admin <password>` authorizes the current TCP connection. An authenticated `/restart_session` resets the session timer, ready flags, and stored lap results, then sends each client a `0x4A` session/grid packet followed by `0x78` weather and an `OK. Restarting session` chat response. `/next_session` uses the same session broadcast path. The trusted UDP plugin `0xD1` message invokes the same commands without a game-chat response. The grid includes entry-list slots up to `MAX_CLIENTS`, including slots without a GUID. Zero-time Practice and Qualify sections are omitted from the session list. Lap-based Race sessions retain `TIME=0`, and a zero result-screen setting uses the 10-second default.
 
 Grid transitions snapshot the previous result ranking before resetting the next result. Reversed-grid inversion compacts finished cars and applies the connected-finisher-aware swap bounds described in `protocol/protocol.md`. An invalid swap intentionally panics like the original. The remake uses panic-safe mutex release in next-session, restart, and session-index paths so deferred TCP unregistration cannot deadlock during unwinding.
 
-Unit tests cover multi-session non-looping inversion and its stop after the inverted race. A separate two-client differential probe confirmed one original-versus-remake transition for a single Race with `LOOP_MODE=0` and reversed-grid positions. Both servers started another inverted Race instead of stopping. Repeated transitions beyond that probe remain unverified. Race wait, timed expiration, final-lap, result-screen transitions, restart, and multi-client restart also have targeted unit or differential coverage. Other session edge cases remain partial.
+Unit tests cover multi-session non-looping inversion and its stop after the inverted race. A separate two-client differential probe confirmed one original-versus-remake transition for a single Race with `LOOP_MODE=0` and reversed-grid positions. Both servers started another inverted Race instead of stopping. Repeated transitions beyond that probe remain unverified. Race wait, timed expiration, final-lap, result-screen transitions, restart, and multi-client restart also have targeted unit or differential coverage. The corrected sequential 26-scenario matrix includes these paths with zero reported semantic and timing differences. Other session edge cases remain partial.
 
 An explicit empty TCP `0x43` disconnect broadcasts `0x4D <sessionID>` to other handshake-complete clients when the car was connected. Socket EOF unregisters the client without emitting `0x4D` or plugin `0x34`.
 

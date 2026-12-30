@@ -59,11 +59,13 @@ func sendTCP(client *TCPClient, packet []byte) error {
 
 func (s *Server) broadcastTCP(packet []byte, except *TCPClient) {
 	s.mu.RLock()
-	clients := make([]*TCPClient, 0, len(s.clients))
-	for client := range s.clients {
-		if client != except {
-			clients = append(clients, client)
+	clients := make([]*TCPClient, 0, len(s.cars))
+	for _, key := range s.sortedCarKeysLocked() {
+		car := s.cars[key]
+		if car == nil || car.Conn == nil || car.Conn == except || !car.Conn.HandshakeDone {
+			continue
 		}
+		clients = append(clients, car.Conn)
 	}
 	s.mu.RUnlock()
 	for _, client := range clients {
@@ -578,13 +580,9 @@ func (s *Server) HandleUDPPacket(addr *net.UDPAddr, data []byte) ([][]byte, erro
 		car.LastUpdate = *msg
 		car.LastSeen = now
 		car.Connected = true
+		firstPing := car.Conn == nil || !car.Conn.HandshakeDone
 		if car.Conn != nil {
 			car.Conn.HandshakeDone = true
-		}
-		firstPing := !car.PingStarted
-		if firstPing {
-			car.PingStarted = true
-			car.LastPingTime = 0
 		}
 		s.mu.Unlock()
 		if client := s.claimInitialState(car); client != nil {
@@ -596,7 +594,6 @@ func (s *Server) HandleUDPPacket(addr *net.UDPAddr, data []byte) ([][]byte, erro
 		if firstPing {
 			s.sendPluginClientLoaded(car)
 		}
-		s.sendPluginCarUpdate(car)
 		return nil, nil
 	case protocol.MsgCarReady:
 		s.mu.Lock()

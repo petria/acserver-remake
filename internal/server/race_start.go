@@ -30,28 +30,21 @@ func (s *Server) broadcastRaceStart(now time.Time) {
 	}
 	session := s.sessions[s.currentSession]
 	start := session.StartTime
-	if start == 0 {
-		start = s.millisecondsAt(s.sessionStarted)
-	}
-	startTime := s.timeAtMilliseconds(start)
-	if startTime.IsZero() || !now.Before(startTime.Add(raceStartWindow)) {
+	nowMilliseconds := s.millisecondsAt(now)
+	if nowMilliseconds >= start+int64(raceStartWindow/time.Millisecond) {
 		s.mu.Unlock()
 		return
 	}
-	last := s.lastRaceStart
-	if last.IsZero() {
-		last = s.startedAt
-	}
-	if !last.IsZero() && now.Sub(last) <= raceStartInterval {
+	if nowMilliseconds-s.lastRaceStart <= int64(raceStartInterval/time.Millisecond) {
 		s.mu.Unlock()
 		return
 	}
 
 	sender := s.udpSender
-	targets := make([]raceStartTarget, 0, len(s.clients))
-	for client := range s.clients {
-		car := client.Car
-		if car == nil || !client.HandshakeDone || car.UDPAddr == "" {
+	targets := make([]raceStartTarget, 0, len(s.cars))
+	for _, key := range s.sortedCarKeysLocked() {
+		car := s.cars[key]
+		if car == nil || car.Conn == nil || !car.Conn.HandshakeDone || car.UDPAddr == "" {
 			continue
 		}
 		targets = append(targets, raceStartTarget{
@@ -60,13 +53,12 @@ func (s *Server) broadcastRaceStart(now time.Time) {
 			ping:       uint16(car.Ping),
 		})
 	}
-	s.lastRaceStart = now
+	s.lastRaceStart = nowMilliseconds
 	s.mu.Unlock()
 
 	if sender == nil {
 		return
 	}
-	nowMilliseconds := s.millisecondsAt(now)
 	startMilliseconds := start
 	for _, target := range targets {
 		address, err := net.ResolveUDPAddr("udp", target.address)
@@ -101,6 +93,7 @@ func (s *Server) RunSessionStep(ctx context.Context) {
 	for {
 		now := s.currentTime()
 		s.sessionStep(now)
+		s.stepCarConnections()
 		s.broadcastRaceStart(now)
 		interval := 50 * time.Millisecond
 		if s.ConnectedCarCount() > 0 {

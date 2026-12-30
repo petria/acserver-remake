@@ -5,7 +5,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"time"
 
 	"acserver/internal/protocol"
 )
@@ -207,21 +206,7 @@ func (s *Server) sendPluginClientLoaded(car *Car) {
 	s.sendPluginPacket([]byte{pluginClientLoaded, car.SessionID})
 }
 
-func (s *Server) sendPluginCarUpdate(car *Car) {
-	if car == nil {
-		return
-	}
-	now := s.currentTime()
-	s.mu.Lock()
-	interval := s.realtimeInterval
-	if interval == 0 || (!car.PluginLastUpdate.IsZero() && now.Sub(car.PluginLastUpdate) < time.Duration(interval)*time.Millisecond) {
-		s.mu.Unlock()
-		return
-	}
-	car.PluginLastUpdate = now
-	snapshot := *car
-	s.mu.Unlock()
-
+func (s *Server) sendPluginCarUpdateSnapshot(snapshot Car) {
 	update := snapshot.LastUpdate
 	w := protocol.NewWriter()
 	_ = w.WriteByte(pluginCarUpdate)

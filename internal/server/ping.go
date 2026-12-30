@@ -9,23 +9,20 @@ import (
 	"acserver/internal/protocol"
 )
 
-func (s *Server) makePingPacket(car *Car) ([]byte, error) {
+func (s *Server) makePingPacketAt(car *Car, now time.Time) ([]byte, error) {
 	if car == nil {
 		return nil, ErrCarNotFound
 	}
 	s.mu.RLock()
 	currentPing := car.Ping
-	startedAt := s.startedAt
 	s.mu.RUnlock()
 	return protocol.MarshalPingMessage(&protocol.PingMessage{
-		Time:        s.millisecondsSince(startedAt),
+		Time:        uint32(s.millisecondsAt(now)),
 		CurrentPing: uint16(currentPing),
 	})
 }
 
-// pingDue applies the original server-relative one-second ping threshold.
-// LastPingTime is zero for a new car, so a car joining after server startup
-// can be eligible immediately instead of waiting one second from its update.
+// pingDue applies the original strict server-relative one-second threshold.
 func pingDue(nowMilliseconds, lastPingTime int64) bool {
 	return nowMilliseconds-lastPingTime > 1000
 }
@@ -52,10 +49,15 @@ func (s *Server) runPing(ctx context.Context) {
 }
 
 func (s *Server) sendDuePings() {
-	now := s.currentTime()
+	s.sendDuePingsAt(s.currentTime())
+}
+
+func (s *Server) sendDuePingsAt(now time.Time) {
 	type target struct {
-		address *net.UDPAddr
-		car     *Car
+		address  *net.UDPAddr
+		car      *Car
+		client   *TCPClient
+		previous int64
 	}
 	s.mu.Lock()
 	if s.udpSender == nil {
@@ -65,25 +67,34 @@ func (s *Server) sendDuePings() {
 	sender := s.udpSender
 	nowMilliseconds := s.millisecondsAt(now)
 	targets := make([]target, 0)
-	for _, car := range s.cars {
-		if !car.PingStarted || car.UDPAddr == "" || !pingDue(nowMilliseconds, car.LastPingTime) {
+	for _, key := range s.sortedCarKeysLocked() {
+		car := s.cars[key]
+		if car == nil || car.Conn == nil || !car.Conn.HandshakeDone || car.UDPAddr == "" {
+			continue
+		}
+		client := car.Conn
+		if !pingDue(nowMilliseconds, client.lastPingTime) {
 			continue
 		}
 		address, err := net.ResolveUDPAddr("udp", car.UDPAddr)
 		if err != nil {
 			continue
 		}
-		car.LastPingTime = nowMilliseconds
-		targets = append(targets, target{address: address, car: car})
+		targets = append(targets, target{address: address, car: car, client: client, previous: client.lastPingTime})
 	}
 	s.mu.Unlock()
 	for _, item := range targets {
-		packet, err := s.makePingPacket(item.car)
+		packet, err := s.makePingPacketAt(item.car, now)
 		if err != nil {
 			continue
 		}
 		if err := sender(item.address, packet); err != nil {
 			s.logError(fmt.Sprintf("udp ping to %s", item.address), err)
 		}
+		s.mu.Lock()
+		if item.client.lastPingTime == item.previous {
+			item.client.lastPingTime = nowMilliseconds
+		}
+		s.mu.Unlock()
 	}
 }

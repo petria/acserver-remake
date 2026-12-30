@@ -7,18 +7,7 @@ import (
 // broadcastHandshakeTCP sends to established game connections. The original
 // BroadcastTCP helper skips connections whose car or handshake is incomplete.
 func (s *Server) broadcastHandshakeTCP(packet []byte, except *TCPClient) {
-	s.mu.RLock()
-	clients := make([]*TCPClient, 0, len(s.clients))
-	for client := range s.clients {
-		if client == except || client.Car == nil || !client.HandshakeDone {
-			continue
-		}
-		clients = append(clients, client)
-	}
-	s.mu.RUnlock()
-	for _, client := range clients {
-		_ = sendTCP(client, packet)
-	}
+	s.broadcastTCP(packet, except)
 }
 
 func (s *Server) handleP2PMessage(client *TCPClient, msg *protocol.P2PMessage) error {

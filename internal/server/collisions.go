@@ -31,14 +31,12 @@ func (s *Server) handleClientEvents(client *TCPClient, events []protocol.ClientE
 		return ErrCarNotFound
 	}
 
-	// Validate every event before appending any of them. This prevents a
-	// malformed batch from producing a partially recorded collision history.
+	// Validate collision events before producing output. Broadcast and unknown
+	// event types have no collision payload and are handled below.
+	hasCollision := false
 	for _, event := range events {
-		if event.Type != protocol.ClientEventCollisionCar && event.Type != protocol.ClientEventCollisionEnv {
-			s.mu.Unlock()
-			return fmt.Errorf("protocol: unknown client event type 0x%02X", event.Type)
-		}
 		if event.Type == protocol.ClientEventCollisionCar {
+			hasCollision = true
 			found := false
 			for _, candidate := range s.cars {
 				if candidate != nil && candidate.SessionID == event.OtherCarID {
@@ -50,18 +48,30 @@ func (s *Server) handleClientEvents(client *TCPClient, events []protocol.ClientE
 				s.mu.Unlock()
 				return ErrCarNotFound
 			}
+		} else if event.Type == protocol.ClientEventCollisionEnv {
+			hasCollision = true
 		}
 	}
 
-	s.ensureSessionResultLocked()
-	if s.jsonResult == nil {
-		s.mu.Unlock()
-		return fmt.Errorf("server: result state is not initialized")
+	if hasCollision {
+		s.ensureSessionResultLocked()
+		if s.jsonResult == nil {
+			s.mu.Unlock()
+			return fmt.Errorf("server: result state is not initialized")
+		}
 	}
 	senderSnapshot := carFromCar(sender)
-	outbound := make([]protocol.ClientEvent, len(events))
-	for i := range events {
-		event := events[i]
+	outbound := make([]protocol.ClientEvent, 0, len(events))
+	tcpBroadcasts := make([][]byte, 0)
+	for _, event := range events {
+		if event.Type == protocol.ClientEventBroadcast {
+			packet := []byte{protocol.MsgClientEvent, protocol.ClientEventBroadcast, sender.SessionID, 0}
+			tcpBroadcasts = append(tcpBroadcasts, packet)
+			continue
+		}
+		if event.Type != protocol.ClientEventCollisionCar && event.Type != protocol.ClientEventCollisionEnv {
+			continue
+		}
 		event.CarID = sender.SessionID
 		var otherSnapshot carListCar
 		if event.Type == protocol.ClientEventCollisionCar {
@@ -73,10 +83,13 @@ func (s *Server) handleClientEvents(client *TCPClient, events []protocol.ClientE
 			}
 		}
 		s.jsonResult.addCollisionEvent(senderSnapshot, otherSnapshot, &event)
-		outbound[i] = event
+		outbound = append(outbound, event)
 	}
 	s.mu.Unlock()
 
+	for _, packet := range tcpBroadcasts {
+		s.broadcastTCP(packet, nil)
+	}
 	for i := range outbound {
 		if err := s.sendPluginCollision(&outbound[i]); err != nil {
 			return err

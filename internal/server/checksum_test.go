@@ -37,7 +37,7 @@ func newChecksumFixture(t *testing.T) *checksumFixture {
 	s := New(config.DefaultConfig(), nil)
 	fixture := &checksumFixture{
 		server:          s,
-		car:             &Car{SessionID: 7, Model: "car_a", Name: "Player"},
+		car:             &Car{SessionID: 7, GUID: "guid-a", Model: "car_a", Name: "Player"},
 		senderPackets:   &checksumPacketCapture{},
 		receiverPackets: &checksumPacketCapture{},
 	}
@@ -48,8 +48,11 @@ func newChecksumFixture(t *testing.T) *checksumFixture {
 	}
 	fixture.carSum[0] = 4
 	s.carChecksums = map[string][]byte{"car_a": append([]byte(nil), fixture.carSum[:]...)}
-	fixture.sender = &TCPClient{Car: fixture.car, Send: fixture.senderPackets.send}
-	fixture.receiver = &TCPClient{Send: fixture.receiverPackets.send}
+	receiverCar := &Car{SessionID: 8, GUID: "guid-b", Model: "car_b", Name: "Other"}
+	s.cars[fixture.car.GUID] = fixture.car
+	s.cars[receiverCar.GUID] = receiverCar
+	fixture.sender = &TCPClient{Car: fixture.car, HandshakeDone: true, Send: fixture.senderPackets.send}
+	fixture.receiver = &TCPClient{Car: receiverCar, HandshakeDone: true, Send: fixture.receiverPackets.send}
 	s.RegisterClient(fixture.sender)
 	s.RegisterClient(fixture.receiver)
 	return fixture
@@ -166,10 +169,9 @@ func TestChecksumMismatchWithoutConnectionDoesNotKick(t *testing.T) {
 	if err := fixture.server.HandleTCPMessage(fixture.sender, payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(fixture.senderPackets.packets) != 1 || len(fixture.receiverPackets.packets) != 1 {
-		t.Fatalf("packets = sender %d receiver %d, want chat only", len(fixture.senderPackets.packets), len(fixture.receiverPackets.packets))
+	if len(fixture.senderPackets.packets) != 0 || len(fixture.receiverPackets.packets) != 1 {
+		t.Fatalf("packets = sender %d receiver %d, want no sender packet and one receiver chat", len(fixture.senderPackets.packets), len(fixture.receiverPackets.packets))
 	}
-	requireChecksumChat(t, fixture.senderPackets.packets[0])
 	requireChecksumChat(t, fixture.receiverPackets.packets[0])
 }
 

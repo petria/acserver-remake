@@ -107,6 +107,7 @@ type Config struct {
 	ConfigTrack           string
 	Track                 string
 	SunAngle              float32
+	TimeOfDayMult         float32
 	Password              string
 	AdminPassword         string
 	MaxBallastKG          float32
@@ -142,6 +143,7 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		Name:                 "AC_Server",
+		TimeOfDayMult:        1,
 		MaxBallastKG:         100,
 		UDPPort:              9600,
 		TCPPort:              9600,
@@ -189,6 +191,12 @@ func Parse(doc *Document) (Config, error) {
 	}
 	if cfg.SunAngle, err = floatValue(doc, "SERVER", "SUN_ANGLE", cfg.SunAngle); err != nil {
 		return Config{}, err
+	}
+	if cfg.TimeOfDayMult, err = floatValue(doc, "SERVER", "TIME_OF_DAY_MULT", cfg.TimeOfDayMult); err != nil {
+		return Config{}, err
+	}
+	if cfg.TimeOfDayMult <= 0 {
+		cfg.TimeOfDayMult = 1
 	}
 	if cfg.MaxBallastKG, err = floatValue(doc, "SERVER", "MAX_BALLAST_KG", cfg.MaxBallastKG); err != nil {
 		return Config{}, err

@@ -8,26 +8,32 @@
 - `go build ./cmd/acserver`
 - `go test -count=1 -coverpkg=./... -coverprofile=/tmp/ac-remake-cover-all.out ./...`
 - `go tool cover -func=/tmp/ac-remake-cover-all.out`
+- `go test -count=1 -coverprofile=/tmp/ac-remake-cover-server.out ./internal/server`
+- `go tool cover -func=/tmp/ac-remake-cover-server.out`
 
-The full `./...` test, race-detector, vet, and build checks passed on
-2026-12-29. The generated `results/` directory previously had no owner
+The full `./...` test, race-detector, vet, and build checks passed again on
+2026-12-30. The generated `results/` directory previously had no owner
 permissions, so owner read/write/execute permission was restored to allow Go
 to scan the module. No result files were modified.
-The final all-module coverage run reported 77.2% of statements with
-`-coverpkg=./...`. A separate direct coverage run reported 86.3% in
+The all-module coverage rerun on 2026-12-30 reported 77.3% of statements with
+`-coverpkg=./...`. A separate direct coverage run reported 84.4% in
 `internal/server`.
 
 The suite uses loopback TCP, UDP, and plugin listeners, an automated ACP client,
 `httptest`, and temporary configuration fixtures. It does not require the game
-client or an original server process. Coverage is not a parity proof. On
-2026-12-29, 26 isolated ACP differential scenarios completed. Twenty-five had
-zero semantic differences. The separate immediate-EOF diagnostic retained one
-second-handshake difference. The scenarios cover join, updates, chat, delayed
-and immediate reconnect, multiple clients, car-list pagination, session
-restart/next-session with reconnect, lap edges, kick, disconnect, time
-synchronization, zero-time session expiration, race start, single-race
-non-looping inversion, and reversed-grid partial, full, disconnect, single-slot,
-and overflow cases. The combined report is `/tmp/ac-grid-complete-report.json`.
+client for the automated unit suite. Coverage is not a parity proof. On
+2026-12-30, 26 isolated ACP differential scenarios completed with the sequential
+runner. Every scenario had zero recorded differences. The `grid` and
+`restart_ranking` scenarios produced matching timeout errors, and
+`reversed_grid_over_slots` produced matching EOF after the original's fatal
+panic. The combined report is `/tmp/ac-parity-remake-final-full.json`. Each
+server is started immediately before its own scenario so server age and ping
+phase do not create false differences. The scenarios cover join, updates, chat,
+delayed and immediate
+reconnect, multiple clients, car-list pagination, session restart/next-session
+with reconnect, lap edges, kick, disconnect, time synchronization, zero-time
+session expiration, race start, single-race non-looping inversion, and
+reversed-grid partial, full, disconnect, single-slot, and overflow cases.
 Original and remake use separate runtime directories with the same read-only
 content and system asset links.
 
@@ -55,6 +61,9 @@ content and system asset links.
 - Explicit TCP `0x43` disconnects broadcast `0x4D` with the departing session ID to other handshake-complete clients. TCP EOF still unregisters without a `0x4D` or plugin `0x34` notification.
 - A UDP `0x4F` session selector that differs from the current session sends a targeted `0x4A` current-session response over the client's TCP connection.
 - Per-car P2P state preservation, weather and DRS configuration loading, dynamic handshake values, periodic sun-angle updates, and server `0xF9` plus client `0xF8` time synchronization. Ping eligibility uses the original server-relative `lastPingTime > 1000 ms` rule and the configured update rate, with fake-clock boundary tests.
+- Legacy server state generation uses a server-owned `math/rand` source seeded with `time.Now().Minute()`. Dynamic-track sessions use the original `2*Float32()-1` variation, session transfer, grip clamps, and lap-counter resets. Weather sections load contiguously from `WEATHER_0`, preserve the original random-draw order, generate wind speed and direction, and wrap direction once by 360 degrees. Parsed configurations without `WEATHER_0` reproduce the original `Intn(0)` panic.
+- Raw original-versus-remake captures matched the handshake random seed, dynamic grip, checksum paths, weather, nonzero wind settings, and a later-session transition. Clock-derived fields were excluded from that comparison. Focused unit tests cover the seed-23 random sequence, both grip transition branches, weather section gaps, wind draws, and direction wrapping.
+- The executable uses a central server loop for session, car-connection, ping, sun-angle, race-start, plugin, and vote steps. Network readers enqueue work, and the loop drains UDP before TCP. Connection-scoped ping timestamps and strict vote deadlines have focused unit coverage.
 - INI configuration and entry-list parsing, public HTTP `/INFO` information matching the original `JSONServerInfo` schema, entry rendering, authentication prefix checks, and reconfiguration JSON validation.
 - HTTP booking `/SUB`, `/UNSUB`, and `/CANJOIN`, including pipe-path parsing, booking/fixed/pickup modes, passwords, illegal cars, capacity, entry removal, re-booking, and JSON car state. Original-versus-remake probes matched the tested response bodies and state transitions without trailing newlines.
 - Lobby registration and ping client behavior, including the password-presence flag, plus plugin source validation, version response, interval, and basic session controls.
@@ -75,20 +84,22 @@ content and system asset links.
 
 - The original accepts repeated and cross-IP UDP `0x4E` association checks in both pickup and entry-list loopback probes. The remake preserves that behavior. Strict source-IP or repeated-association rejection is not implemented because it would diverge from the observed original.
 - Valid checksum probes produced no `0x5A` packet from either server. No checksum-success `0x5A` notification was added without original evidence.
-- Immediate EOF/reconnect remains timing-sensitive. The delayed-EOF scenario passes strict comparison. The immediate-EOF diagnostic has one second-handshake difference because the original can select another pickup slot before processing EOF; it is reported separately and is not a parity gate.
+- Immediate EOF/reconnect is covered by the sequential differential matrix. This is a targeted result, not proof for every possible network scheduling interleaving.
 - The `0x41` connection-accepted codec is retained from static evidence, but isolated original probes did not observe it on the normal BOOK, Practice, closed-entry-list, duplicate, or post-booking connection paths. The remake does not emit it on those paths.
-- Asynchronous UDP race-start, ping, and time-sync packet counts and ordering are reported in `timing_differences`. Dedicated race-start and time-sync scenarios require the expected packets, but exact network timing is not proven identical. The ping scheduler now follows the recovered server-relative rule; residual differences can also come from independent process startup and scenario read windows.
+- The sequential 26-scenario matrix reported zero recorded differences. Non-sequential runs can show phase differences because the second server ages during the first scenario. Exact behavior under arbitrary network delays and longer multi-client sessions remains unproven.
 
-- The `0x3E` handshake layout is implemented, but the original random-seed, dynamic-grip generation, weather, and sun-angle generation algorithms are not proven byte-identical. Explicit zero grip and the default grip are covered by differential probes.
-- Client events and several other dispatch cases remain partial. Kick, car-list, lap-edge, session-transition, and expiration scenarios are targeted probes, not exhaustive compatibility proof.
+- The `0x3E` handshake layout is implemented. Raw probes now verify the random seed, dynamic grip, and weather generation on the tested startup and transition paths. Sun-angle output remains timing-sensitive, and malformed weather INI validation remains unverified.
+- Client event subtype `12` and unknown-event handling are implemented with focused tests. Several other dispatch cases remain partial. Kick, car-list, lap-edge, session-transition, and expiration scenarios are targeted probes, not exhaustive compatibility proof.
 - Race wait, timed expiration, final-lap, result-screen transitions, session restart/next-session, and multi-client restart have targeted unit or differential coverage. Additional session edge cases remain partial.
 - The observed `0xF9`/`0xF8` directions and layouts are implemented. Exact time-offset and ping calculation still needs longer and multi-client validation.
 - Reversed-grid `0x4A` behavior has targeted differential coverage, but exhaustive grid combinations and repeated single-race non-looping transitions remain unverified. Lap, collision, chat, realtime, disconnect, practice/race result, and two-client restart paths have targeted differential coverage but are not exhaustive. Live lobby/network behavior also remains partial. The original server was confirmed in the game LAN list; remake LAN-list visibility has not yet been confirmed in the game client.
-- HTTP blacklist handling, connected-car side effects of booking changes, and some occupancy edge cases with blank or duplicate entry-list GUIDs remain unverified. The 10 ms vote-loop interval is an implementation choice; exact original loop timing is not proven.
+- HTTP blacklist handling, connected-car side effects of booking changes, and some occupancy edge cases with blank or duplicate entry-list GUIDs remain unverified. Vote and session combinations outside the recovered central-loop cases remain partial.
 
 ## Verification boundary
 
 The module has been built and tested with Go 1.27.5 using unit tests, the race detector, and `go vet`.
+
+On 2026-12-30, isolated original-versus-remake ACP captures matched `TrackGrip`, `RandomSeed`, checksum paths, the initial weather packet, nonzero wind speed and direction, and a Practice-to-Qualify transition. The transition capture matched the later-session dynamic grip and grid. These probes used synthetic ACP clients and shared read-only game assets. Clock-derived handshake and session-delta fields were not treated as parity differences.
 
 The original `acServer` was run with a temporary configuration on TCP/UDP `9600` and HTTP `18081` with `REGISTER_TO_LOBBY=0`. Host-side LAN broadcast discovery and `/INFO` succeeded, and the original server was confirmed in the game LAN list. The rebuilt remake was then run on the same ports. Its `0xC8` discovery response and `/INFO` key set and values matched the original response, apart from the expected variation in `timeleft`.
 
@@ -115,7 +126,9 @@ The plugin differential scenarios were rerun after the connection and gameplay c
 
 On 2026-12-29, the Stracker-specific differential run also passed practice and one-lap race result comparisons, the two-client restart scenario, and both existing plugin scenarios. The result comparison excludes only wall-clock timestamps and elapsed total times. Authentication behavior was recovered with isolated original-server probes using synthetic pickup credentials and then covered by the `httptest` cases listed above.
 
-The final ACP differential report on 2026-12-29 is `/tmp/ac-grid-complete-report.json`. It contains 26 scenarios. The separate immediate-EOF diagnostic retains one second-handshake difference. The oversized-grid scenario produced the expected fatal panic and EOF in both servers. Race-start and time-sync scenarios explicitly required their expected packets. Asynchronous packet-count differences are retained in `timing_differences`.
+On 2026-12-30, initial session startup was moved before plugin listener startup so the plugin listener emits the original's single version and current-session snapshot without a duplicate `0x32` notification. `TestPluginDifferential` passed three consecutive runs, and the combined booking, plugin, connected-plugin, Stracker result, race result, and multi-client restart differential suite passed. Logs are `/tmp/ac-plugin-startup-order.log` and `/tmp/ac-plugin-stracker-booking-startup-fixed.log`.
+
+The final ACP differential report on 2026-12-30 is `/tmp/ac-parity-remake-final-full.json`. It contains 26 scenarios with zero recorded differences. The `grid` and `restart_ranking` scenarios produced matching timeout errors, and `reversed_grid_over_slots` produced matching EOF after the original's fatal panic. Race-start and time-sync scenarios explicitly required their expected packets. The report was generated after correcting the runner to start each server immediately before its own scenario.
 
 On 2026-12-28, Stracker 3.5.1 was run against an isolated remake instance with synthetic ACP clients. All five then-available live ACP scenarios passed, Stracker parsed the session definitions, and its database contained the synthetic player and `test message` chat row. The capture and database are under `stracker/test-runtime/final-stracker-verification-r37grk4i`. No real player data was used.
 

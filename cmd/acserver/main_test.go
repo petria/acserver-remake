@@ -12,7 +12,10 @@ func TestRunStartupAndShutdown(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "server.cfg")
 	entryPath := filepath.Join(dir, "entry_list.ini")
-	configText := "[SERVER]\nNAME=Test Server\nUDP_PORT=0\nTCP_PORT=0\nHTTP_PORT=0\nPICKUP_MODE_ENABLED=0\nREGISTER_TO_LOBBY=0\n"
+	configText := "[SERVER]\nNAME=Test Server\nUDP_PORT=0\nTCP_PORT=0\nHTTP_PORT=0\nPICKUP_MODE_ENABLED=0\nREGISTER_TO_LOBBY=0\n" +
+		"[WEATHER_0]\nGRAPHICS=3_clear\nBASE_TEMPERATURE_AMBIENT=15\nBASE_TEMPERATURE_ROAD=15\n" +
+		"VARIATION_AMBIENT=0\nVARIATION_ROAD=0\nWIND_BASE_SPEED_MIN=0\nWIND_BASE_SPEED_MAX=0\n" +
+		"WIND_BASE_DIRECTION=0\nWIND_VARIATION_DIRECTION=0\n"
 	if err := os.WriteFile(configPath, []byte(configText), 0o600); err != nil {
 		t.Fatal(err)
 	}

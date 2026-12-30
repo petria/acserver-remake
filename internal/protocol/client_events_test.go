@@ -128,3 +128,29 @@ func TestClientEventValidation(t *testing.T) {
 		t.Fatal("unknown UDP event type was accepted")
 	}
 }
+
+func TestTCPClientEventBroadcastAndUnknownTypes(t *testing.T) {
+	data := []byte{MsgClientEvent, 3, 0, ClientEventBroadcast, 99, ClientEventBroadcast}
+	packet, err := NewPacket(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := ReadClientEvents(packet.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := packet.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 3 || events[0].Type != ClientEventBroadcast || events[1].Type != 99 || events[2].Type != ClientEventBroadcast {
+		t.Fatalf("events = %#v", events)
+	}
+	encoded, err := MarshalClientEvents([]ClientEvent{{Type: ClientEventBroadcast}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{MsgClientEvent, 1, 0, ClientEventBroadcast}
+	if !reflect.DeepEqual(encoded, want) {
+		t.Fatalf("broadcast batch = %x, want %x", encoded, want)
+	}
+}

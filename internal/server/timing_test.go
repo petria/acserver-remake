@@ -24,7 +24,6 @@ func TestResetConnectionTiming(t *testing.T) {
 		TimeOffset:       123,
 		TargetTimeOffset: 456,
 		PingCacheIndex:   7,
-		PingStarted:      true,
 	}
 	for i := range car.PingCache {
 		car.PingCache[i] = int64(i)
@@ -38,9 +37,6 @@ func TestResetConnectionTiming(t *testing.T) {
 	if car.PingCacheIndex != 0 || car.Ping != 0 || car.TimeOffset != 0 || car.TargetTimeOffset != 0 {
 		t.Fatalf("timing state was not reset: %#v", car)
 	}
-	if car.PingStarted || car.LastPingTime != 0 {
-		t.Fatalf("ping scheduling was not reset: %#v", car)
-	}
 }
 
 func TestPingDueUsesServerRelativeTimestamp(t *testing.T) {
@@ -51,7 +47,7 @@ func TestPingDueUsesServerRelativeTimestamp(t *testing.T) {
 		want         bool
 	}{
 		{name: "startup boundary", now: 1000, lastPingTime: 0, want: false},
-		{name: "new car after startup", now: 1001, lastPingTime: 0, want: true},
+		{name: "new connection after startup", now: 1001, lastPingTime: 0, want: true},
 		{name: "previous ping boundary", now: 1500, lastPingTime: 500, want: false},
 		{name: "previous ping elapsed", now: 1501, lastPingTime: 500, want: true},
 		{name: "clock before start", now: -1, lastPingTime: 0, want: false},

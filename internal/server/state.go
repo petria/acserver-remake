@@ -1,15 +1,12 @@
 package server
 
 import (
-	cryptorand "crypto/rand"
-	"encoding/binary"
-	"math/rand"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"acserver/internal/config"
 	"acserver/internal/protocol"
@@ -32,21 +29,17 @@ func (s *Server) dynamicGripValue() float32 {
 // dynamicGripValueLocked returns the grip used by session and leaderboard
 // messages. The caller must hold s.mu for reading or writing.
 func (s *Server) dynamicGripValueLocked() float32 {
-	// New initializes this from SESSION_START, whose default is 100. Keep an
-	// explicitly configured zero instead of treating it as missing state.
-	return s.dynamicGrip
+	if !s.dynamicTrackConfigured {
+		return s.dynamicGrip
+	}
+	return s.currentDynamicGripLocked()
 }
 
 func (s *Server) sunAngleValue() float32 {
 	s.mu.RLock()
-	cfg := s.cfg
-	start := s.sessionStarted
+	angle := s.currentSunAngle
 	s.mu.RUnlock()
-	elapsed := s.currentTime().Sub(start).Seconds()
-	if elapsed < 0 {
-		elapsed = 0
-	}
-	return cfg.SunAngle + float32(elapsed*sunAnglePerSecond)
+	return angle
 }
 
 func temperatureByte(value float32) byte {
@@ -67,8 +60,8 @@ func (s *Server) weatherValue() protocol.WeatherMessage {
 		Ambient:       temperatureByte(state.Ambient),
 		Road:          temperatureByte(state.Road),
 		Graphics:      state.Graphics,
-		WindSpeed:     state.WindSpeed,
-		WindDirection: state.WindDirection,
+		WindSpeed:     int16(state.WindSpeed),
+		WindDirection: int16(state.WindDirection),
 	}
 }
 
@@ -78,12 +71,139 @@ func (s *Server) drsValue() protocol.DRSMessage {
 	return protocol.DRSMessage{Zones: append([]protocol.DRSZone(nil), s.drsZones...)}
 }
 
-func newRandomSeed() uint32 {
-	var value [4]byte
-	if _, err := cryptorand.Read(value[:]); err == nil {
-		return binary.LittleEndian.Uint32(value[:])
+// currentDynamicGripLocked evaluates DynamicTrackDef's current grip. The
+// original clamps the calculated value to [0, 1], and reports 1 when the
+// dynamic-track feature is disabled.
+func (s *Server) currentDynamicGripLocked() float32 {
+	if !s.dynamicTrack.Enabled {
+		return 1
 	}
-	return uint32(time.Now().UnixNano())
+	grip := s.dynamicTrack.BaseGrip + s.dynamicTrack.GripPerLap*float32(s.dynamicTrack.TotalLapCount)
+	if grip < 0 {
+		return 0
+	}
+	if grip > 1 {
+		return 1
+	}
+	return grip
+}
+
+// dynamicTrackOnNewSessionLocked reproduces DynamicTrackDef.OnNewSession.
+// Every call consumes one Float32, including the first-session and disabled
+// paths, because the original draws before selecting the transition formula.
+func (s *Server) dynamicTrackOnNewSessionLocked(index int) {
+	random := s.random.Float32()
+	variation := s.dynamicTrack.RandomGrip * (2*random - 1)
+	if index == 0 {
+		s.dynamicTrack.BaseGrip = s.dynamicTrack.SessionStartGrip + variation
+		s.dynamicTrack.TotalLapCount = 0
+		return
+	}
+
+	currentGrip := float32(1)
+	if s.dynamicTrack.Enabled {
+		currentGrip = s.currentDynamicGripLocked()
+	}
+	s.dynamicTrack.BaseGrip = s.dynamicTrack.SessionStartGrip*(1-s.dynamicTrack.SessionTransfer) +
+		currentGrip*s.dynamicTrack.SessionTransfer + variation
+	s.dynamicTrack.TotalLapCount = 0
+	s.dynamicGrip = s.currentDynamicGripLocked()
+}
+
+func loadDynamicTrackState(cfg config.Config) (dynamicTrackState, bool) {
+	state := dynamicTrackState{
+		BaseGrip:         0.8,
+		SessionStartGrip: 0.8,
+		GripPerLap:       0.1,
+	}
+	if cfg.Raw == nil {
+		return state, false
+	}
+	if _, ok := cfg.Raw.Sections["DYNAMIC_TRACK"]; !ok {
+		return state, false
+	}
+
+	state.Enabled = true
+	state.SessionStartGrip = sectionFloat(cfg, "DYNAMIC_TRACK", "SESSION_START", 0) / 100
+	state.RandomGrip = sectionFloat(cfg, "DYNAMIC_TRACK", "RANDOMNESS", 0) / 100
+	state.SessionTransfer = sectionFloat(cfg, "DYNAMIC_TRACK", "SESSION_TRANSFER", 0) / 100
+	lapGain := sectionFloat(cfg, "DYNAMIC_TRACK", "LAP_GAIN", 0)
+	if lapGain == 0 {
+		state.GripPerLap = 0
+	} else {
+		state.GripPerLap = 1 / (lapGain * 100)
+	}
+	return state, true
+}
+
+func loadWeatherSettings(cfg config.Config) []weatherSettingsDef {
+	if cfg.Raw == nil {
+		return nil
+	}
+	settings := make([]weatherSettingsDef, 0)
+	for index := 0; ; index++ {
+		section := fmt.Sprintf("WEATHER_%d", index)
+		if _, ok := cfg.Raw.Sections[section]; !ok {
+			break
+		}
+		settings = append(settings, weatherSettingsDef{
+			GraphicsName:     sectionValueOr(cfg, section, "GRAPHICS", ""),
+			BaseAmbient:      sectionFloat(cfg, section, "BASE_TEMPERATURE_AMBIENT", 0),
+			BaseRoad:         sectionFloat(cfg, section, "BASE_TEMPERATURE_ROAD", 0),
+			VariationAmbient: sectionFloat(cfg, section, "VARIATION_AMBIENT", 0),
+			VariationRoad:    sectionFloat(cfg, section, "VARIATION_ROAD", 0),
+			Wind: windSettingsDef{
+				BaseSpeedMin:       sectionInt(cfg, section, "WIND_BASE_SPEED_MIN", 0),
+				BaseSpeedMax:       sectionInt(cfg, section, "WIND_BASE_SPEED_MAX", 0),
+				BaseDirection:      sectionInt(cfg, section, "WIND_BASE_DIRECTION", 0),
+				VariationDirection: sectionInt(cfg, section, "WIND_VARIATION_DIRECTION", 0),
+			},
+		})
+	}
+	return settings
+}
+
+// updateWeatherLocked reproduces UpdateWeather's random-call order. In
+// particular, the direction variation draw precedes the Intn(10) sign draw,
+// and the sign draw occurs even when variation is zero.
+func (s *Server) updateWeatherLocked() {
+	if len(s.weatherSettings) == 0 {
+		if s.weatherSettingsRequired {
+			// UpdateWeather calls Intn with the zero-length settings slice in
+			// the original when a parsed INI has no WEATHER_0 section.
+			_ = s.random.Intn(0)
+		}
+		return
+	}
+	index := s.random.Intn(len(s.weatherSettings))
+	settings := s.weatherSettings[index]
+	state := WeatherState{Graphics: settings.GraphicsName}
+	state.Ambient = settings.BaseAmbient + settings.VariationAmbient*(2*s.random.Float32()-1)
+	state.Road = state.Ambient + settings.BaseRoad + settings.VariationRoad*(2*s.random.Float32()-1)
+
+	speedDelta := settings.Wind.BaseSpeedMax - settings.Wind.BaseSpeedMin
+	if speedDelta > 0 {
+		state.WindSpeed = settings.Wind.BaseSpeedMin + s.random.Intn(speedDelta)
+	} else {
+		state.WindSpeed = settings.Wind.BaseSpeedMax
+	}
+
+	directionOffset := 0
+	if settings.Wind.VariationDirection > 0 {
+		directionOffset = s.random.Intn(settings.Wind.VariationDirection)
+	}
+	if s.random.Intn(10)%2 == 0 {
+		state.WindDirection = settings.Wind.BaseDirection + directionOffset
+	} else {
+		state.WindDirection = settings.Wind.BaseDirection - directionOffset
+	}
+	if state.WindDirection < 0 {
+		state.WindDirection += 360
+	}
+	if state.WindDirection > 360 {
+		state.WindDirection -= 360
+	}
+	s.weather = state
 }
 
 func sectionValue(cfg config.Config, section, key string) (string, bool) {
@@ -117,21 +237,6 @@ func sectionFloat(cfg config.Config, section, key string, fallback float32) floa
 	return float32(parsed)
 }
 
-// initialDynamicGrip uses the configured starting grip and randomness. The
-// original varies this value when a session starts; the exact PRNG sequence is
-// not needed for wire compatibility.
-func initialDynamicGrip(cfg config.Config, seed uint32) float32 {
-	start := sectionInt(cfg, "DYNAMIC_TRACK", "SESSION_START", 100)
-	randomness := sectionInt(cfg, "DYNAMIC_TRACK", "RANDOMNESS", 0)
-	rng := rand.New(rand.NewSource(int64(seed)))
-	variation := (rng.Float32()*2 - 1) * float32(randomness) / 100
-	grip := float32(start)/100 + variation
-	if grip < 0 {
-		return 0.01
-	}
-	return grip
-}
-
 func numberedSection(name string) (int, bool) {
 	parts := strings.Split(name, "_")
 	if len(parts) != 2 {
@@ -139,44 +244,6 @@ func numberedSection(name string) (int, bool) {
 	}
 	value, err := strconv.Atoi(parts[1])
 	return value, err == nil
-}
-
-func makeWeatherState(cfg config.Config, seed uint32) WeatherState {
-	sections := make([]string, 0)
-	if cfg.Raw != nil {
-		for section := range cfg.Raw.Sections {
-			if strings.HasPrefix(section, "WEATHER_") {
-				sections = append(sections, section)
-			}
-		}
-	}
-	sort.Slice(sections, func(i, j int) bool {
-		left, leftOK := numberedSection(sections[i])
-		right, rightOK := numberedSection(sections[j])
-		if leftOK != rightOK {
-			return leftOK
-		}
-		if leftOK && left != right {
-			return left < right
-		}
-		return sections[i] < sections[j]
-	})
-	state := WeatherState{Ambient: 15, Road: 15, Graphics: "3_clear"}
-	if len(sections) == 0 {
-		return state
-	}
-	section := sections[int(seed)%len(sections)]
-	rng := rand.New(rand.NewSource(int64(seed)))
-	state.Graphics = sectionValueOr(cfg, section, "GRAPHICS", state.Graphics)
-	ambientBase := sectionFloat(cfg, section, "BASE_TEMPERATURE_AMBIENT", state.Ambient)
-	roadBase := sectionFloat(cfg, section, "BASE_TEMPERATURE_ROAD", state.Road)
-	ambientVariation := sectionFloat(cfg, section, "VARIATION_AMBIENT", 0)
-	roadVariation := sectionFloat(cfg, section, "VARIATION_ROAD", 0)
-	state.Ambient = ambientBase + (rng.Float32()*2-1)*ambientVariation
-	state.Road = state.Ambient + roadBase + (rng.Float32()*2-1)*roadVariation
-	state.WindSpeed = int16(sectionInt(cfg, section, "WIND_SPEED", 0))
-	state.WindDirection = int16(sectionInt(cfg, section, "WIND_DIRECTION", 0))
-	return state
 }
 
 func sectionValueOr(cfg config.Config, section, key, fallback string) string {
