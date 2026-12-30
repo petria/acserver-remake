@@ -4,14 +4,11 @@ services:
     container_name: acserver-remake
     restart: unless-stopped
     init: true
+    network_mode: host
     user: "1001:1001"
     working_dir: /server
     volumes:
       - /home/hokan/acserver:/server
-    ports:
-      - "0.0.0.0:9600:9600/tcp"
-      - "0.0.0.0:9600:9600/udp"
-      - "0.0.0.0:8081:8081/tcp"
     environment:
       TZ: Europe/Helsinki
     stop_grace_period: 30s

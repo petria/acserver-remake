@@ -127,6 +127,9 @@ The repository includes a multi-stage Linux/AMD64 Dockerfile and a Compose file.
 The image contains only the server binary and runtime dependencies. Assetto
 Corsa configuration and game assets are supplied by the host mount
 `/home/hokan/acserver`, which is mounted at `/server` in the container.
+The Compose file uses host networking so a host-installed Stracker can receive
+the UDP plugin on `127.0.0.1`. The server's TCP, UDP, and HTTP listeners are
+then managed by the host firewall.
 
 Build and validate the image locally with:
 

@@ -87,13 +87,16 @@ if [[ "$actual_image" != "$expected_image" ]]; then
   exit 1
 fi
 
-published_ports="$(docker port acserver-remake)"
-for protocol_port in 9600/tcp 9600/udp 8081/tcp; do
-  if ! grep -q "$protocol_port" <<<"$published_ports"; then
-    echo "Missing published port: $protocol_port" >&2
-    exit 1
-  fi
-done
+network_mode="$(docker inspect --format '{{.HostConfig.NetworkMode}}' acserver-remake)"
+if [[ "$network_mode" != "host" ]]; then
+  published_ports="$(docker port acserver-remake)"
+  for protocol_port in 9600/tcp 9600/udp 8081/tcp; do
+    if ! grep -q "$protocol_port" <<<"$published_ports"; then
+      echo "Missing published port: $protocol_port" >&2
+      exit 1
+    fi
+  done
+fi
 
 ss -lnt | grep -Eq '[:.]9600[[:space:]]'
 ss -lnu | grep -Eq '[:.]9600[[:space:]]'
