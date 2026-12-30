@@ -120,3 +120,53 @@ strict scenario; immediate EOF/reconnect remains a separate diagnostic because
 the original can select another pickup slot before processing EOF. A differential
 report is evidence for the observed run, not a complete parity proof; see
 `COVERAGE.md` for the current limits.
+
+## Docker and test-server deployment
+
+The repository includes a multi-stage Linux/AMD64 Dockerfile and a Compose file.
+The image contains only the server binary and runtime dependencies. Assetto
+Corsa configuration and game assets are supplied by the host mount
+`/home/hokan/acserver`, which is mounted at `/server` in the container.
+
+Build and validate the image locally with:
+
+```sh
+docker build -t acserver-remake:local .
+docker compose -f docker-compose.yml config --quiet
+```
+
+The GitHub Actions workflow runs the Go checks, builds the image, and pushes
+commit-SHA and `latest` tags to GHCR after a successful `main` build. The test
+deployment uses the commit-SHA tag so the server runs the exact tested build.
+Pull requests build the image without pushing or deploying it.
+
+The test environment requires these GitHub secrets:
+
+- `VM_HOST` set to `new.airiot.fi`
+- `VM_USER` set to `hokan`
+- `VM_SSH_KEY` containing the private key for the dedicated CI keypair
+
+The deployment job uses the automatic `GITHUB_TOKEN` with `packages: read` for
+the GHCR pull. No separate registry token is stored.
+
+Before the first deployment, populate `/home/hokan/acserver` with
+`cfg/server_cfg.ini`, `cfg/entry_list.ini`, and the required `content` and
+`system` directories. The deployment script checks these files and requires
+TCP/UDP `9600` and HTTP `8081` in the server configuration. It does not copy or
+overwrite game assets.
+
+Deployment installs `/etc/systemd/system/acserver-remake.service`, opens the
+required UFW ports, pulls the image as `hokan`, and restarts the service. The
+service can be managed directly with:
+
+```sh
+sudo systemctl start acserver-remake
+sudo systemctl stop acserver-remake
+sudo systemctl restart acserver-remake
+sudo systemctl status acserver-remake
+journalctl -u acserver-remake -f
+```
+
+After deployment, the HTTP information endpoint is available at
+http://new.airiot.fi:8081/INFO. Lobby visibility additionally requires
+`REGISTER_TO_LOBBY=1` in the mounted server configuration.

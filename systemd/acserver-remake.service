@@ -1,0 +1,21 @@
+[Unit]
+Description=Assetto Corsa server remake
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hokan
+Group=hokan
+WorkingDirectory=/home/hokan/acserver-deploy
+ExecStartPre=/usr/bin/docker compose --env-file /home/hokan/acserver-deploy/.env -p acserver-remake -f /home/hokan/acserver-deploy/docker-compose.yml config --quiet
+ExecStart=/usr/bin/docker compose --env-file /home/hokan/acserver-deploy/.env -p acserver-remake -f /home/hokan/acserver-deploy/docker-compose.yml up
+ExecStop=/usr/bin/docker compose --env-file /home/hokan/acserver-deploy/.env -p acserver-remake -f /home/hokan/acserver-deploy/docker-compose.yml down
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=60
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
