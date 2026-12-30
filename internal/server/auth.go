@@ -62,7 +62,7 @@ func (s *Server) authenticatePickup(req *protocol.ConnectionRequest) (bool, stri
 
 func (s *Server) authorizeConnectionRequest(client *TCPClient, req *protocol.ConnectionRequest) error {
 	cfg := s.Config()
-	if req.Pickup && (cfg.Password != "" || cfg.AdminPassword != "") &&
+	if req.Pickup && cfg.Password != "" &&
 		req.Password != cfg.Password && req.Password != cfg.AdminPassword {
 		return rejectConnection(client, protocol.MsgConnectionPasswordRejected, ErrAuthenticationDenied)
 	}

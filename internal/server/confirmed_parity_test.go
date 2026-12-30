@@ -133,6 +133,28 @@ func TestPickupAcceptsServerAndAdminPasswords(t *testing.T) {
 	}
 }
 
+func TestPickupAllowsAnyPasswordWhenServerPasswordIsEmpty(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.PickupModeEnabled = true
+	cfg.AdminPassword = "admin"
+	cfg.MaxClients = 1
+	s := New(cfg, []config.Entry{{Index: 0, Model: "car_a"}})
+	client := &TCPClient{Send: func([]byte) error { return nil }}
+	request := mustConnectionRequest(t, &protocol.ConnectionRequest{
+		ClientVersion: protocol.ProtocolVersion, GUID: "guid-open-admin", Name: "Player",
+		RequestedCar: "car_a", Password: "wrong", Pickup: true,
+	})
+	if err := s.HandleTCPMessage(client, request); err != nil {
+		t.Fatalf("open server rejected a placeholder password: %v", err)
+	}
+	if client.Car == nil {
+		t.Fatal("open server did not assign a car")
+	}
+	if client.Admin {
+		t.Fatal("placeholder password granted admin access")
+	}
+}
+
 func TestConnectionAdminPasswordAuthorizesCommands(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.PickupModeEnabled = true
