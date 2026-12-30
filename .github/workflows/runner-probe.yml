@@ -1,0 +1,14 @@
+name: Runner diagnostic probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  hosted:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hosted runner reached
+  self_hosted:
+    runs-on: [self-hosted]
+    steps:
+      - run: echo self-hosted runner reached
