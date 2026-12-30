@@ -115,7 +115,7 @@ func (s *Server) setVote(client *TCPClient, msg *protocol.VoteMessage) error {
 	if err != nil {
 		return err
 	}
-	s.broadcastTCP(packet, nil)
+	s.broadcastHandshakeTCP(packet, nil)
 	return nil
 }
 
@@ -157,7 +157,7 @@ func (s *Server) StepVote() {
 		s.logError("vote timeout", err)
 		return
 	}
-	s.broadcastTCP(packet, nil)
+	s.broadcastHandshakeTCP(packet, nil)
 }
 
 // RunVoteLoop services vote deadlines even when no game packets are arriving.

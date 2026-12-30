@@ -45,11 +45,11 @@ GRAPHICS=bad
 	}
 	cfg.Raw = doc
 	state = makeWeatherState(cfg, 0)
-	if state.Graphics != "two" || state.Ambient != 2 || state.Road != 3 || state.WindSpeed != 2 || state.WindDirection != -2 {
+	if state.Graphics != "two" || state.Ambient != 2 || state.Road != 5 || state.WindSpeed != 2 || state.WindDirection != -2 {
 		t.Fatalf("selected weather = %#v", state)
 	}
 	state = makeWeatherState(cfg, 1)
-	if state.Graphics != "ten" || state.Ambient != 10 || state.Road != 20 {
+	if state.Graphics != "ten" || state.Ambient != 10 || state.Road != 30 {
 		t.Fatalf("second weather = %#v", state)
 	}
 	if value := sectionInt(cfg, "SERVER", "VALUE", 7); value != 12 {
@@ -81,12 +81,15 @@ func TestGripAndEntryHelpers(t *testing.T) {
 	}
 	s.dynamicGrip = 0
 	s.sessions[0].DynamicGrip = 0.9
-	if value := s.dynamicGripValue(); value != 0.9 {
-		t.Fatalf("session dynamic grip = %v", value)
+	if value := s.dynamicGripValue(); value != 0 {
+		t.Fatalf("explicit zero dynamic grip = %v", value)
 	}
 	s.sessions[0].DynamicGrip = 0
-	if value := s.dynamicGripValue(); value != 1 {
-		t.Fatalf("fallback dynamic grip = %v", value)
+	if value := s.dynamicGripValue(); value != 0 {
+		t.Fatalf("zero dynamic grip = %v", value)
+	}
+	if value := New(config.DefaultConfig(), nil).dynamicGripValue(); value != 1 {
+		t.Fatalf("default dynamic grip = %v", value)
 	}
 	if entry := s.findEntryLocked("car_b"); entry == nil || entry.Model != "car_b" {
 		t.Fatalf("entry lookup = %#v", entry)
@@ -120,7 +123,7 @@ func TestGripAndEntryHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value := initialDynamicGrip(cfg, 0); value != 1 {
+	if value := initialDynamicGrip(cfg, 0); value != 0 {
 		t.Fatalf("default dynamic grip = %v", value)
 	}
 }

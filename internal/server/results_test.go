@@ -235,7 +235,7 @@ func TestInitialStateUsesRankedResultEntries(t *testing.T) {
 	if err := fixture.server.sendInitialState(fixture.clients[0]); err != nil {
 		t.Fatal(err)
 	}
-	if len(fixture.sent[0]) != 9 {
+	if len(fixture.sent[0]) != 8 {
 		t.Fatalf("initial state messages = %d", len(fixture.sent[0]))
 	}
 	packet, err := protocol.NewPacket(fixture.sent[0][2])

@@ -5,39 +5,44 @@ import "fmt"
 const ProtocolVersion uint16 = 0x00CA
 
 const (
-	MsgConnectionRequest  = 0x3D
-	MsgConnectionAccepted = 0x41
-	MsgVersionMismatch    = 0x42
-	MsgHandshake          = 0x3E
-	MsgChat               = 0x47
-	MsgKick               = 0x68
-	MsgCarUpdate          = 0x46
-	MsgCarReady           = 0x4C
-	MsgSessionRequest     = 0x4F
-	MsgLapCompleted       = 0x49
-	MsgRaceOver           = 0x4B
-	MsgSectorSplit        = 0x58
-	MsgSetup              = 0x52
-	MsgDRSZones           = 0x53
-	MsgSunAngle           = 0x54
-	MsgDriverList         = 0x5B
-	MsgCarSettings        = 0x70
-	MsgWeather            = 0x78
-	MsgWelcome            = 0x51
-	MsgNewSession         = 0x4A
-	MsgPing               = 0xF9
-	MsgTimeSync           = 0xF8
-	MsgLobbyCheck         = 0xC8
-	MsgP2P                = 0x0D
-	MsgMandatoryPit       = 0x0E
-	MsgTyreCompound       = 0x50
-	MsgDamage             = 0x56
-	MsgRaceStart          = 0x57
-	MsgPickup             = 0x5A
-	MsgVoteNextSession    = 0x64
-	MsgVoteRestartSession = 0x65
-	MsgVoteKick           = 0x66
-	MsgVoteTimeout        = 0x67
+	MsgConnectionRequest          = 0x3D
+	MsgConnectionAccepted         = 0x41
+	MsgVersionMismatch            = 0x42
+	MsgConnectionBlacklisted      = 0x3B
+	MsgConnectionPasswordRejected = 0x3C
+	MsgConnectionServerFull       = 0x45
+	MsgAuthDenied                 = 0x6F
+	MsgHandshake                  = 0x3E
+	MsgChat                       = 0x47
+	MsgKick                       = 0x68
+	MsgCarUpdate                  = 0x46
+	MsgCarReady                   = 0x4C
+	MsgSessionRequest             = 0x4F
+	MsgLapCompleted               = 0x49
+	MsgCarDisconnected            = 0x4D
+	MsgRaceOver                   = 0x4B
+	MsgSectorSplit                = 0x58
+	MsgSetup                      = 0x52
+	MsgDRSZones                   = 0x53
+	MsgSunAngle                   = 0x54
+	MsgDriverList                 = 0x5B
+	MsgCarSettings                = 0x70
+	MsgWeather                    = 0x78
+	MsgWelcome                    = 0x51
+	MsgNewSession                 = 0x4A
+	MsgPing                       = 0xF9
+	MsgTimeSync                   = 0xF8
+	MsgLobbyCheck                 = 0xC8
+	MsgP2P                        = 0x0D
+	MsgMandatoryPit               = 0x0E
+	MsgTyreCompound               = 0x50
+	MsgDamage                     = 0x56
+	MsgRaceStart                  = 0x57
+	MsgPickup                     = 0x5A
+	MsgVoteNextSession            = 0x64
+	MsgVoteRestartSession         = 0x65
+	MsgVoteKick                   = 0x66
+	MsgVoteTimeout                = 0x67
 )
 
 func marshalMessage(id byte, write func(*Writer) error) ([]byte, error) {
@@ -143,6 +148,30 @@ func MarshalChatMessage(msg *ChatMessage) ([]byte, error) {
 	})
 }
 
+// MarshalAuthDenied encodes the original server's authentication rejection.
+// The response is a 0x6F message containing one UTF-32 string; the connection
+// is closed by the server after this packet is sent.
+func MarshalAuthDenied(reason string) ([]byte, error) {
+	return marshalMessage(MsgAuthDenied, func(w *Writer) error {
+		return w.WriteStringW(reason)
+	})
+}
+
+func ReadAuthDenied(r *Reader) (string, error) {
+	return r.ReadStringW()
+}
+
+// MarshalConnectionRejection encodes the one-byte responses used by the
+// original server before it closes a rejected TCP connection.
+func MarshalConnectionRejection(id byte) ([]byte, error) {
+	switch id {
+	case MsgConnectionBlacklisted, MsgConnectionPasswordRejected, MsgConnectionServerFull:
+		return []byte{id}, nil
+	default:
+		return nil, fmt.Errorf("protocol: unsupported connection rejection 0x%02X", id)
+	}
+}
+
 // CarUpdate is the 61-byte body of the direct UDP 0x46 update.
 type CarUpdate struct {
 	PakSequenceID    byte
@@ -230,6 +259,48 @@ func MarshalCarUpdate(msg *CarUpdate) ([]byte, error) {
 		w.WriteInt16(msg.PerformanceDelta)
 		w.WriteByte(msg.Gas)
 		w.WriteFloat32(msg.NormalizedPos)
+		return nil
+	})
+}
+
+// CarUpdateRelay is the server-to-client 0x46 layout. It includes the sender
+// session and ping, adjusts the timestamp for the recipient, and omits the
+// client-only normalized-position field.
+type CarUpdateRelay struct {
+	SessionID        byte
+	PakSequenceID    byte
+	Timestamp        uint32
+	Ping             uint16
+	Pos              Vec3f
+	Rotation         Vec3f
+	Velocity         Vec3f
+	TyreAngularSpeed [4]byte
+	SteerAngle       byte
+	WheelAngle       byte
+	EngineRPM        uint16
+	Gear             byte
+	StatusBytes      uint32
+	PerformanceDelta int16
+	Gas              byte
+}
+
+func MarshalCarUpdateRelay(msg *CarUpdateRelay) ([]byte, error) {
+	return marshalMessage(MsgCarUpdate, func(w *Writer) error {
+		w.WriteByte(msg.SessionID)
+		w.WriteByte(msg.PakSequenceID)
+		w.WriteUint32(msg.Timestamp)
+		w.WriteUint16(msg.Ping)
+		w.WriteVec3f(msg.Pos)
+		w.WriteVec3f(msg.Rotation)
+		w.WriteVec3f(msg.Velocity)
+		w.WriteBytes(msg.TyreAngularSpeed[:])
+		w.WriteByte(msg.SteerAngle)
+		w.WriteByte(msg.WheelAngle)
+		w.WriteUint16(msg.EngineRPM)
+		w.WriteByte(msg.Gear)
+		w.WriteUint32(msg.StatusBytes)
+		w.WriteInt16(msg.PerformanceDelta)
+		w.WriteByte(msg.Gas)
 		return nil
 	})
 }
@@ -974,6 +1045,21 @@ func MarshalRaceStartMessage(msg *RaceStartMessage) ([]byte, error) {
 		w.WriteUint16(msg.Ping)
 		return nil
 	})
+}
+
+func ReadRaceStartMessage(r *Reader) (*RaceStartMessage, error) {
+	msg := &RaceStartMessage{}
+	var err error
+	if msg.SessionStart, err = r.ReadInt32(); err != nil {
+		return nil, err
+	}
+	if msg.Now, err = r.ReadUint32(); err != nil {
+		return nil, err
+	}
+	if msg.Ping, err = r.ReadUint16(); err != nil {
+		return nil, err
+	}
+	return msg, nil
 }
 
 // MandatoryPitMessage implements the observed 0x0E state byte.

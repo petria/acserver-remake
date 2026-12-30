@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"acserver/internal/config"
+	"acserver/internal/protocol"
 )
 
 func TestHandshakeValidationAndRawSettings(t *testing.T) {
@@ -26,7 +27,7 @@ func TestHandshakeValidationAndRawSettings(t *testing.T) {
 	if value := rawBoolSetting(config.Config{}, "PICKUP_MODE_ENABLED", true); !value {
 		t.Fatal("raw boolean fallback was not preserved")
 	}
-	if value := rawPercentSetting(config.Config{}, "FUEL_RATE"); value != 1 {
+	if value := rawPercentSetting(config.Config{}, "FUEL_RATE"); value != 0 {
 		t.Fatalf("raw percent fallback = %v", value)
 	}
 	if value := rawPercentSettingWithFallback(config.Config{}, "QUALIFY_MAX_WAIT_PERC", 0); value != 0 {
@@ -50,7 +51,7 @@ func TestHandshakeValidationAndRawSettings(t *testing.T) {
 	if value := rawBoolSetting(cfg, "VALID_BOOL", false); !value {
 		t.Fatal("valid raw boolean was not parsed")
 	}
-	if value := rawPercentSetting(cfg, "PCT"); value != 1 {
+	if value := rawPercentSetting(cfg, "PCT"); value != 0 {
 		t.Fatalf("invalid raw percent = %v", value)
 	}
 	if value := rawPercentSetting(cfg, "VALID_PCT"); value != 0.5 {
@@ -64,6 +65,26 @@ func TestHandshakeValidationAndRawSettings(t *testing.T) {
 	}
 	if value := signedMillisecondsSince(time.Time{}); value != 0 {
 		t.Fatalf("zero signed start milliseconds = %d", value)
+	}
+}
+
+func TestHandshakeUsesOriginalOptionalSettingDefaults(t *testing.T) {
+	s := New(config.DefaultConfig(), []config.Entry{{Index: 0, GUID: "guid", Model: "car"}})
+	payload, err := s.marshalHandshake(s.CarByGUID("guid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet, err := protocol.NewPacket(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := protocol.ReadHandshakeMessage(packet.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.AllowedTyresOutCount != 0 || msg.MechanicalDamageRate != 0 ||
+		msg.FuelConsumptionRate != 0 || msg.TyreConsumptionRate != 0 || msg.IsVirtualMirrorForced != 0 {
+		t.Fatalf("optional handshake defaults = %#v", msg)
 	}
 }
 

@@ -194,7 +194,7 @@ func TestUDPDispatchValidation(t *testing.T) {
 	if _, err := s.HandleUDPPacket(addr, []byte{protocol.MsgCarReady}); err != nil || !car.Ready {
 		t.Fatalf("UDP car ready = %t, %v", car.Ready, err)
 	}
-	if responses, err := s.HandleUDPPacket(addr, []byte{protocol.MsgSessionRequest, 0}); err != nil || responses != nil {
+	if responses, err := s.HandleUDPPacket(addr, []byte{protocol.MsgSessionRequest, 1}); err != nil || responses != nil {
 		t.Fatalf("session request = %v, %v", responses, err)
 	}
 	if responses, err := s.HandleUDPPacket(addr, []byte{0xC8}); err != nil || len(responses) != 1 || responses[0][0] != 0xC8 {

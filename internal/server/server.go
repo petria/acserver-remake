@@ -4,21 +4,49 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"sort"
-	"time"
 
 	"acserver/internal/config"
 	"acserver/internal/protocol"
 )
 
 var (
-	ErrUnknownMessage      = errors.New("server: unknown message")
-	ErrPartialMessage      = errors.New("server: message layout is only partially recovered")
-	ErrNotConnected        = errors.New("server: TCP client is not connected")
-	ErrCarNotFound         = errors.New("server: car not found")
-	ErrServerFull          = errors.New("server: maximum clients reached")
-	ErrHandshakeIncomplete = errors.New("server: complete 0x3E handshake is not recovered")
+	ErrUnknownMessage       = errors.New("server: unknown message")
+	ErrPartialMessage       = errors.New("server: message layout is only partially recovered")
+	ErrNotConnected         = errors.New("server: TCP client is not connected")
+	ErrCarNotFound          = errors.New("server: car not found")
+	ErrServerFull           = errors.New("server: maximum clients reached")
+	ErrHandshakeIncomplete  = errors.New("server: complete 0x3E handshake is not recovered")
+	ErrAuthenticationDenied = errors.New("server: authentication denied")
+	ErrConnectionRejected   = errors.New("server: connection rejected")
+	ErrNoSession            = errors.New("server: no active session")
 )
+
+type connectionRejectionError struct {
+	cause error
+}
+
+func (e *connectionRejectionError) Error() string {
+	return fmt.Sprintf("%v: %v", ErrConnectionRejected, e.cause)
+}
+
+func (e *connectionRejectionError) Unwrap() error {
+	return e.cause
+}
+
+func (e *connectionRejectionError) Is(target error) bool {
+	return target == ErrConnectionRejected
+}
+
+func rejectConnection(client *TCPClient, id byte, cause error) error {
+	packet, err := protocol.MarshalConnectionRejection(id)
+	if err != nil {
+		return err
+	}
+	if err := sendTCP(client, packet); err != nil {
+		return err
+	}
+	return &connectionRejectionError{cause: cause}
+}
 
 func sendTCP(client *TCPClient, packet []byte) error {
 	if client == nil || client.Send == nil {
@@ -64,6 +92,62 @@ func (s *Server) broadcastUDP(packet []byte, except string) {
 	}
 }
 
+// broadcastCarUpdates relays physics updates using the server-to-client 0x46
+// layout. Timestamp adjustment and ping are specific to each recipient.
+func (s *Server) broadcastCarUpdates(sender *Car, except string) {
+	if sender == nil {
+		return
+	}
+	type recipient struct {
+		address    string
+		timeOffset int64
+	}
+	s.mu.RLock()
+	update := sender.LastUpdate
+	sessionID := sender.SessionID
+	ping := sender.Ping
+	senderOffset := sender.TimeOffset
+	udpSend := s.udpSender
+	recipients := make([]recipient, 0, len(s.cars))
+	for _, car := range s.cars {
+		if car == nil || car.UDPAddr == "" || car.UDPAddr == except {
+			continue
+		}
+		recipients = append(recipients, recipient{address: car.UDPAddr, timeOffset: car.TimeOffset})
+	}
+	s.mu.RUnlock()
+	if udpSend == nil {
+		return
+	}
+	for _, recipient := range recipients {
+		packet, err := protocol.MarshalCarUpdateRelay(&protocol.CarUpdateRelay{
+			SessionID:        sessionID,
+			PakSequenceID:    update.PakSequenceID,
+			Timestamp:        uint32(int64(update.RemoteTimestamp) + senderOffset - recipient.timeOffset),
+			Ping:             uint16(ping),
+			Pos:              update.Pos,
+			Rotation:         update.Rotation,
+			Velocity:         update.Velocity,
+			TyreAngularSpeed: update.TyreAngularSpeed,
+			SteerAngle:       update.SteerAngle,
+			WheelAngle:       update.WheelAngle,
+			EngineRPM:        update.EngineRPM,
+			Gear:             update.Gear,
+			StatusBytes:      update.StatusBytes,
+			PerformanceDelta: update.PerformanceDelta,
+			Gas:              update.Gas,
+		})
+		if err != nil {
+			continue
+		}
+		address, err := net.ResolveUDPAddr("udp", recipient.address)
+		if err != nil {
+			continue
+		}
+		_ = udpSend(address, packet)
+	}
+}
+
 func (s *Server) findCarByUDPAddr(address string) *Car {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -97,6 +181,23 @@ func (s *Server) findCarBySessionID(id byte) *Car {
 	for _, car := range s.cars {
 		if car.SessionID == id {
 			return car
+		}
+	}
+	return nil
+}
+
+func (s *Server) clientForCar(car *Car) *TCPClient {
+	if car == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if car.Conn != nil {
+		return car.Conn
+	}
+	for client := range s.clients {
+		if client.Car == car {
+			return client
 		}
 	}
 	return nil
@@ -170,7 +271,7 @@ func (s *Server) HandleTCPMessage(client *TCPClient, payload []byte) error {
 		if err != nil {
 			return err
 		}
-		s.broadcastTCP(response, client)
+		s.broadcastHandshakeTCP(response, client)
 		return nil
 	case protocol.MsgDamage:
 		msg, err := protocol.ReadDamageMessage(packet.Reader)
@@ -202,11 +303,14 @@ func (s *Server) HandleTCPMessage(client *TCPClient, payload []byte) error {
 	case 0x44:
 		return s.handleChecksumMessage(client, packet)
 	case protocol.MsgMandatoryPit:
-		_, err := protocol.ReadMandatoryPitMessage(packet.Reader)
+		msg, err := protocol.ReadMandatoryPitMessage(packet.Reader)
 		if err != nil {
 			return err
 		}
-		return packet.Finish()
+		if err := packet.Finish(); err != nil {
+			return err
+		}
+		return s.handleMandatoryPitMessage(client, msg)
 	case protocol.MsgTyreCompound:
 		msg, err := protocol.ReadTyreCompoundMessage(packet.Reader)
 		if err != nil {
@@ -238,14 +342,19 @@ func (s *Server) HandleTCPMessage(client *TCPClient, payload []byte) error {
 		}
 		return s.handleClientEvents(client, events)
 	case 0x43:
+		if err := packet.Finish(); err != nil {
+			return err
+		}
 		s.mu.Lock()
 		wasConnected := client.Car.Connected
+		sessionID := client.Car.SessionID
 		client.Car.Connected = false
 		s.mu.Unlock()
 		if wasConnected {
 			s.sendPluginConnection(pluginConnectionClose, client.Car)
+			s.broadcastHandshakeTCP([]byte{protocol.MsgCarDisconnected, sessionID}, client)
 		}
-		return packet.Finish()
+		return nil
 	case 0x3B:
 		return ErrPartialMessage
 	default:
@@ -269,7 +378,16 @@ func (s *Server) handleConnectionRequest(client *TCPClient, packet *protocol.Pac
 		return sendTCP(client, w.Bytes())
 	}
 	if s.isGuidBlacklisted(req.GUID) {
-		return ErrCarNotFound
+		return rejectConnection(client, protocol.MsgConnectionBlacklisted, ErrCarNotFound)
+	}
+	if err := s.authorizeConnectionRequest(client, req); err != nil {
+		return err
+	}
+	if !req.Pickup && currentSessionIsBooking(s) {
+		// The original leaves the TCP stream open without sending a response
+		// while BOOK is collecting subscriptions. The client can retry after
+		// the session advances.
+		return nil
 	}
 	s.mu.Lock()
 	s.connectionInProcess++
@@ -282,6 +400,9 @@ func (s *Server) handleConnectionRequest(client *TCPClient, packet *protocol.Pac
 
 	s.mu.Lock()
 	car := s.findCarByDriverGUIDLocked(req.GUID)
+	if req.Pickup {
+		car = s.findReusableCarByDriverGUIDLocked(req.GUID)
+	}
 	created := false
 	reusedKicked := false
 	if car == nil {
@@ -296,9 +417,20 @@ func (s *Server) handleConnectionRequest(client *TCPClient, packet *protocol.Pac
 		key, slot := s.findPickupSlotLocked(req.RequestedCar)
 		if slot == nil {
 			s.mu.Unlock()
-			return ErrServerFull
+			return rejectConnection(client, protocol.MsgConnectionServerFull, ErrServerFull)
 		}
 		delete(s.cars, key)
+		if existing := s.cars[req.GUID]; existing != nil && existing != slot {
+			// Keep the active car with the same GUID under a private key.
+			// The public driver GUID is not unique while two connections are
+			// active, so do not overwrite its state in the car map.
+			privateKey := fmt.Sprintf("\x00duplicate-%d", existing.SessionID)
+			for suffix := 1; s.cars[privateKey] != nil; suffix++ {
+				privateKey = fmt.Sprintf("\x00duplicate-%d-%d", existing.SessionID, suffix)
+			}
+			s.cars[privateKey] = existing
+			delete(s.cars, req.GUID)
+		}
 		slot.GUID = req.GUID
 		slot.Name = req.Name
 		slot.Team = req.Team
@@ -335,13 +467,7 @@ func (s *Server) handleConnectionRequest(client *TCPClient, packet *protocol.Pac
 			s.logError("pickup announcement", err)
 		}
 	}
-	if created || client.Pickup || sessionWireType(s.CurrentSession()) != 1 {
-		return s.sendHandshake(client)
-	}
-	w := protocol.NewWriter()
-	w.WriteByte(protocol.MsgConnectionAccepted)
-	w.WriteUint32(s.TimeLeft())
-	return sendTCP(client, w.Bytes())
+	return s.sendHandshake(client)
 }
 
 func (s *Server) logInfo(format string, args ...any) {
@@ -369,18 +495,7 @@ func (s *Server) findEntryLocked(model string) *config.Entry {
 // model in session-ID order. The original reuses the slot and replaces its
 // driver identity; entry-list settings and the session ID stay unchanged.
 func (s *Server) findPickupSlotLocked(model string) (string, *Car) {
-	keys := make([]string, 0, len(s.cars))
-	for key := range s.cars {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		left := s.cars[keys[i]]
-		right := s.cars[keys[j]]
-		if left.SessionID != right.SessionID {
-			return left.SessionID < right.SessionID
-		}
-		return keys[i] < keys[j]
-	})
+	keys := s.sortedCarKeysLocked()
 	for _, key := range keys {
 		car := s.cars[key]
 		if car == nil || car.Conn != nil || car.Model != model {
@@ -469,7 +584,7 @@ func (s *Server) HandleUDPPacket(addr *net.UDPAddr, data []byte) ([][]byte, erro
 		firstPing := !car.PingStarted
 		if firstPing {
 			car.PingStarted = true
-			car.NextPing = now.Add(time.Second)
+			car.LastPingTime = 0
 		}
 		s.mu.Unlock()
 		if client := s.claimInitialState(car); client != nil {
@@ -477,18 +592,11 @@ func (s *Server) HandleUDPPacket(addr *net.UDPAddr, data []byte) ([][]byte, erro
 				s.logError("initial TCP state", err)
 			}
 		}
-		s.broadcastUDP(data, addr.String())
+		s.broadcastCarUpdates(car, addr.String())
 		if firstPing {
 			s.sendPluginClientLoaded(car)
 		}
 		s.sendPluginCarUpdate(car)
-		if firstPing {
-			response, err := s.makePingPacket(car)
-			if err != nil {
-				return nil, err
-			}
-			return [][]byte{response}, nil
-		}
 		return nil, nil
 	case protocol.MsgCarReady:
 		s.mu.Lock()
@@ -499,11 +607,29 @@ func (s *Server) HandleUDPPacket(addr *net.UDPAddr, data []byte) ([][]byte, erro
 		s.mu.Unlock()
 		return nil, packet.Finish()
 	case protocol.MsgSessionRequest:
-		if _, err := packet.Reader.ReadByte(); err != nil {
+		selector, err := packet.Reader.ReadByte()
+		if err != nil {
 			return nil, err
 		}
 		if err := packet.Finish(); err != nil {
 			return nil, err
+		}
+		currentType, err := s.currentSessionWireType()
+		if err != nil {
+			return nil, err
+		}
+		if selector != currentType {
+			client := s.clientForCar(car)
+			if client == nil {
+				return nil, ErrNotConnected
+			}
+			response, err := s.currentSessionPacket(client)
+			if err != nil {
+				return nil, err
+			}
+			if err := sendTCP(client, response); err != nil {
+				return nil, err
+			}
 		}
 		return nil, nil
 	case protocol.MsgTimeSync:

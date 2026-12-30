@@ -61,8 +61,12 @@ func TestSendCarListAndValidation(t *testing.T) {
 	packet, _ = protocol.NewPacket(sent[0])
 	_, _ = packet.Reader.ReadByte()
 	count, err = packet.Reader.ReadByte()
-	if err != nil || count != 0 {
-		t.Fatalf("out-of-range car list count = %d, %v", count, err)
+	wantCount := byte(len(entries) - 99)
+	if err != nil || count != wantCount {
+		t.Fatalf("out-of-range car list count = %d, %v; want %d", count, err, wantCount)
+	}
+	if packet.Reader.Remaining() != 0 {
+		t.Fatalf("out-of-range car list contains entries: %d bytes", packet.Reader.Remaining())
 	}
 	if err := s.sendCarList(nil, 0); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("nil client error = %v", err)
@@ -193,13 +197,14 @@ func TestLoggerAndSunAngleCancellation(t *testing.T) {
 }
 
 func TestSendDuePings(t *testing.T) {
+	now := time.Unix(1000, 0)
 	s := New(config.DefaultConfig(), []config.Entry{{Index: 0, GUID: "guid-a"}})
+	s.startedAt = now
+	s.clock = func() time.Time { return now }
 	car := s.CarByGUID("guid-a")
 	car.PingStarted = true
 	car.Ping = 42
 	car.UDPAddr = "127.0.0.1:12000"
-	car.NextPing = time.Now().Add(-time.Second)
-	s.startedAt = time.Now().Add(-time.Second)
 	var packets [][]byte
 	var addresses []string
 	s.SetUDPSender(func(addr *net.UDPAddr, packet []byte) error {
@@ -207,6 +212,11 @@ func TestSendDuePings(t *testing.T) {
 		packets = append(packets, append([]byte(nil), packet...))
 		return nil
 	})
+	s.sendDuePings()
+	if len(packets) != 0 {
+		t.Fatalf("ping sent before the server one-second boundary: %#v", packets)
+	}
+	now = now.Add(1001 * time.Millisecond)
 	s.sendDuePings()
 	if len(packets) != 1 || len(addresses) != 1 || addresses[0] != car.UDPAddr {
 		t.Fatalf("ping targets = %v, packets = %d", addresses, len(packets))
@@ -218,12 +228,12 @@ func TestSendDuePings(t *testing.T) {
 	if _, err := protocol.ReadPingMessage(packet.Reader); err != nil {
 		t.Fatal(err)
 	}
-	if !car.NextPing.After(time.Now()) {
-		t.Fatal("next ping was not scheduled")
+	if car.LastPingTime != 1001 {
+		t.Fatalf("last ping timestamp = %d, want 1001", car.LastPingTime)
 	}
 
 	car.UDPAddr = "not-an-address"
-	car.NextPing = time.Now().Add(-time.Second)
+	now = now.Add(1001 * time.Millisecond)
 	s.sendDuePings()
 	if len(packets) != 1 {
 		t.Fatal("invalid UDP address produced a ping")

@@ -48,6 +48,7 @@ func run(ctx context.Context, args []string) error {
 
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	s.SetStopFunc(cancel)
 	tcpListener, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.TCPPort))
 	if err != nil {
 		return fmt.Errorf("TCP listener: %w", err)

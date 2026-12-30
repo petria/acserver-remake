@@ -100,7 +100,7 @@ func readPluginPacketUntil(t *testing.T, conn *net.UDPConn, id byte) []byte {
 	return nil
 }
 
-func TestServePluginUDPSendsProtocolErrorForValidRequest(t *testing.T) {
+func TestServePluginUDPSendsProtocolErrorForInvalidRequest(t *testing.T) {
 	serverConn, clientConn := udpTestPair(t)
 	cfg := config.DefaultConfig()
 	cfg.UDPPluginAddress = clientConn.LocalAddr().String()
@@ -127,7 +127,7 @@ func TestServePluginUDPSendsProtocolErrorForValidRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = readPluginPacketUntil(t, clientConn, 0x38)
-	if _, err := clientConn.WriteToUDP([]byte{0xC8, 1}, serverAddress); err != nil {
+	if _, err := clientConn.WriteToUDP([]byte{0xCC, 99, 0}, serverAddress); err != nil {
 		t.Fatal(err)
 	}
 	data := readPluginPacketUntil(t, clientConn, protocol.MsgProtocolError)

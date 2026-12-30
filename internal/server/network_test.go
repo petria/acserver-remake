@@ -158,8 +158,26 @@ func TestLoopbackACPChatAndAdminRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.sendTCP(request)
-	if response := client.readTCP(); len(response) == 0 || response[0] != protocol.MsgConnectionAccepted {
+	if response := client.readTCP(); len(response) == 0 || response[0] != protocol.MsgHandshake {
 		t.Fatalf("connection response = %x", response)
+	}
+	client.sendUDP([]byte{0x4E, 0}, network.udpAddr)
+	if response := client.readUDP(); len(response) != 1 || response[0] != 0x4E {
+		t.Fatalf("UDP association response = %x", response)
+	}
+	update, err := protocol.MarshalCarUpdate(&protocol.CarUpdate{PakSequenceID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.sendUDP(update, network.udpAddr)
+	_ = client.readUDP()
+	if err := client.tcp.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := protocol.ReadTCPFrame(client.tcp); err != nil {
+			break
+		}
 	}
 
 	chat, err := protocol.MarshalChatMessage(&protocol.ChatMessage{SessionID: 0, Text: "hello"})

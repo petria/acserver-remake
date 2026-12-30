@@ -30,7 +30,7 @@
       "status": "partial",
       "layout": "uint32 timeLeft",
       "evidence": "main.onNewConnection",
-      "notes": "The inspected normal path uses this response when the session type is zero; transport context needs runtime confirmation."
+      "notes": "The codec was recovered from static evidence. Isolated original probes of BOOK, Practice, closed entry-list, duplicate, and post-booking connections produced 0x3E or no response; no normal 0x41 response was observed. The remake does not emit it on the recovered connection path."
     },
     {
       "id": "0x42",
@@ -40,6 +40,46 @@
       "status": "implemented",
       "layout": "uint16 serverVersion (0x00CA)",
       "evidence": "main.onNewConnection"
+    },
+    {
+      "id": "0x3B",
+      "name": "connection_blacklisted",
+      "transport": "TCP",
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "no payload after the identifier",
+      "evidence": "isolated original blacklist connection probe",
+      "notes": "The response is sent before the server closes the TCP connection."
+    },
+    {
+      "id": "0x3C",
+      "name": "connection_password_rejected",
+      "transport": "TCP",
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "no payload after the identifier",
+      "evidence": "isolated original pickup password probe",
+      "notes": "This TCP response is distinct from the UDP plugin ProtocolError packet with the same identifier."
+    },
+    {
+      "id": "0x45",
+      "name": "connection_server_full",
+      "transport": "TCP",
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "no payload after the identifier",
+      "evidence": "isolated original full pickup-server probe",
+      "notes": "The response is sent before the server closes the TCP connection."
+    },
+    {
+      "id": "0x6F",
+      "name": "authentication_denied",
+      "transport": "TCP",
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "stringW reason",
+      "evidence": "isolated original pickup authentication probe with synthetic credentials",
+      "notes": "The original sends this packet and closes the connection for an explicit DENY authentication response."
     },
     {
       "id": "0x3E",
@@ -59,7 +99,7 @@
       "status": "implemented",
       "layout": "uint8 sessionID, stringW message",
       "evidence": "main.Car.OnMessageTCP and x64 onMessageTCP",
-      "notes": "Admin login uses /admin <password>. Authenticated /restart_session and /next_session commands are implemented."
+      "notes": "Admin login uses /admin <password>. Authenticated /restart_session and /next_session commands are implemented. Ordinary gameplay broadcasts skip recipients with incomplete UDP handshakes."
     },
     {
       "id": "0x46",
@@ -142,7 +182,7 @@
       "status": "implemented",
       "layout": "uint8 sessionID, uint32 laptime, uint8 cuts, uint8 count, repeated uint8 sessionID, uint32 entryU32, uint16 entryU16, uint8 entryFlag, float32 trailingFloat",
       "evidence": "main.SendLapCompletedMessage and x64 onRemoteLapCompleted",
-      "notes": "The inspected x64 loop uses local car vector length plus one instead of the received count."
+      "notes": "The inspected x64 loop uses local car vector length plus one instead of the received count. Differential loopback probes confirmed that SESSION_START=0 produces a 0.0 trailing grip and that an unset value defaults to 1.0."
     },
     {
       "id": "0x4B",
@@ -188,7 +228,7 @@
       "status": "implemented",
       "layout": "uint8 count, repeated two float32 values",
       "evidence": "main.sendDRSZones and x64 onDRSZoneReceived",
-      "notes": "The in-memory DRSZone has a third field that is not transferred by this path."
+      "notes": "The in-memory DRSZone has a third field that is not transferred by this path. The initial-state burst omits this packet when no zones exist."
     },
     {
       "id": "0x54",
@@ -216,7 +256,7 @@
       "status": "partial",
       "layout": "string name, uint8 index, uint8 type, uint16 time, uint16 laps, float32 dynamicGrip, then handshake byte or grid bytes and int64 time delta",
       "evidence": "main.sendSessionToClient and x64 onNewSession",
-      "notes": "Grid count comes from local state in the inspected client path. Restart and session selection now emit entry-list grids and client-adjusted time deltas; race-specific and multi-client behavior remains partial."
+      "notes": "Grid count comes from local state in the inspected client path. Restart and session selection emit entry-list grids and client-adjusted time deltas. A mismatched UDP 0x4F selector also sends this packet to the requesting client over TCP. Race-specific and multi-client behavior remains partial."
     },
     {
       "id": "0x44",
@@ -243,8 +283,8 @@
       "transport": "TCP",
       "direction": "client-to-server",
       "status": "partial",
-      "layout": "payload and car-list response not fully recovered",
-      "evidence": "main.Car.OnMessageTCP and main.SendCarList"
+      "layout": "uint8 start; the 0x40 response contains car entries and five damage floats",
+      "evidence": "main.Car.OnMessageTCP, main.SendCarList, and original damage probes"
     },
     {
       "id": "0x43",
@@ -253,7 +293,8 @@
       "direction": "client-to-server",
       "status": "partial",
       "layout": "disconnect path observed; complete payload and notification behavior not recovered",
-      "evidence": "main.Car.OnMessageTCP"
+      "evidence": "main.Car.OnMessageTCP and original-versus-remake loopback disconnect probes",
+      "notes": "Explicit empty 0x43 emits plugin 0x34 only when the car was connected. TCP EOF unregisters without emitting 0x34."
     },
     {
       "id": "0x56",
@@ -323,9 +364,9 @@
       "name": "mandatory_pit",
       "transport": "TCP",
       "direction": "bidirectional",
-      "status": "partial",
-      "layout": "server reads uint8 state; server-to-client layout requires session context",
-      "evidence": "main.Car.OnMessageTCP and x64 onMessageTCP"
+      "status": "implemented",
+      "layout": "client: uint8 state; server relay and initial state: uint8 sessionID, uint8 state",
+      "evidence": "main.Car.OnMessageTCP and original two-client pit relay probe"
     },
     {
       "id": "0x70",
@@ -348,12 +389,13 @@
     },
     {
       "id": "0x4D",
-      "name": "partial_0x4D",
+      "name": "car_disconnected",
       "transport": "TCP",
-      "direction": "bidirectional",
-      "status": "partial",
-      "layout": "uint8 observed in x64 inventory",
-      "evidence": "x64 onMessageTCP"
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "uint8 sessionID",
+      "evidence": "original explicit TCP 0x43 disconnect probe",
+      "notes": "Sent to other handshake-complete clients after an explicit disconnect. TCP EOF does not emit this packet."
     },
     {
       "id": "0x5B",
@@ -366,12 +408,13 @@
     },
     {
       "id": "0x5A",
-      "name": "partial_0x5A",
+      "name": "pickup_announcement",
       "transport": "TCP",
-      "direction": "bidirectional",
-      "status": "partial",
-      "layout": "uint8, string, string observed in x64 inventory",
-      "evidence": "x64 onMessageTCP"
+      "direction": "server-to-client",
+      "status": "implemented",
+      "layout": "uint8 sessionID, string driverName, string nation",
+      "evidence": "original pickup connection probe",
+      "notes": "Valid checksum probes did not produce an additional 0x5A notification."
     },
     {
       "id": "0x67",
@@ -399,7 +442,8 @@
       "direction": "server-to-plugin",
       "status": "implemented",
       "layout": "uint8 version, uint8 sessionIndex, uint8 currentSessionIndex, uint8 sessionCount, wideString serverName, ascii track, ascii trackConfig, ascii sessionName, uint8 sessionType, uint16 sessionTimeMinutes, uint16 laps, uint16 waitTimeMS, uint8 ambientTemp, uint8 roadTemp, ascii weather, int32 elapsedMS",
-      "evidence": "original acServer loopback plugin capture and Stracker acplugins4python"
+      "evidence": "original acServer loopback plugin capture and Stracker acplugins4python",
+      "notes": "The original sends 0x38 followed by 0x32 when the plugin listener starts; the differential startup probe matched."
     },
     {
       "id": "0x38",
@@ -408,7 +452,8 @@
       "direction": "bidirectional",
       "status": "implemented",
       "layout": "request identifier 0x38; response identifier 0x38 with uint8 protocol version 0x04",
-      "evidence": "main.udpOnMessage and main.udpSendVersion"
+      "evidence": "main.udpOnMessage and main.udpSendVersion",
+      "notes": "Exact, zero-padded, and truncated requests were compared with the original. Trailing bytes are ignored and unknown plugin IDs are ignored."
     },
     {
       "id": "0xC9",
@@ -425,8 +470,9 @@
       "transport": "UDP plugin",
       "direction": "plugin-to-server",
       "status": "implemented",
-      "layout": "uint8 carId and wide string message; sends a 0x47 chat packet to that car",
-      "evidence": "main.udpOnMessage"
+      "layout": "uint8 carId and wide string message; sends a 0x47 chat packet to that car with session ID 0xFF",
+      "evidence": "main.udpOnMessage and original-versus-remake connected-car probe",
+      "notes": "A car without an active TCP connection is a no-op."
     },
     {
       "id": "0xCB",
@@ -434,8 +480,8 @@
       "transport": "UDP plugin",
       "direction": "plugin-to-server",
       "status": "implemented",
-      "layout": "wide string",
-      "evidence": "main.udpOnMessage"
+      "layout": "wide string; sends a 0x47 chat packet with session ID 0xFF",
+      "evidence": "main.udpOnMessage and original-versus-remake connected-car probe"
     },
     {
       "id": "0xCC",
@@ -462,7 +508,8 @@
       "direction": "plugin-to-server",
       "status": "implemented",
       "layout": "uint8 carId; closes the associated TCP client and emits 0x34",
-      "evidence": "main.udpOnKickUser"
+      "evidence": "main.udpOnKickUser and original invalid-index probe",
+      "notes": "An invalid car ID returns ERROR: ACSP_KICK_USER index %d out of bound."
     },
     {
       "id": "0xCF",
@@ -507,7 +554,8 @@
       "direction": "server-to-plugin",
       "status": "implemented",
       "layout": "wideString driverName, wideString driverGuid, uint8 carId, ascii carModel, ascii carSkin",
-      "evidence": "main.udpSendConnectionClosed"
+      "evidence": "main.udpSendConnectionClosed and original-versus-remake disconnect probes",
+      "notes": "Explicit TCP 0x43 emits this when connected; TCP EOF unregisters without emitting 0x34."
     },
     {
       "id": "0x35",
@@ -516,7 +564,8 @@
       "direction": "server-to-plugin",
       "status": "implemented",
       "layout": "uint8 carId, Vec3f worldPos, Vec3f velocity, uint8 gear, uint16 engineRPM, float32 normalizedSplinePos",
-      "evidence": "main.udpStepPlugin"
+      "evidence": "main.udpStepPlugin and original-versus-remake realtime probes",
+      "notes": "Connected cars with a received update repeat at the requested interval."
     },
     {
       "id": "0x36",

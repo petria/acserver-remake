@@ -155,6 +155,25 @@ func TestPluginCarConnectionAndChatPackets(t *testing.T) {
 	}
 }
 
+func TestPluginExplicitDisconnectEmitsConnectionClosed(t *testing.T) {
+	s, _ := pluginTestServer()
+	car := &Car{SessionID: 0, GUID: "guid-a", Name: "Player", Model: "car_a", Connected: true}
+	s.cars[car.GUID] = car
+	client := &TCPClient{Car: car, Send: func([]byte) error { return nil }}
+	s.RegisterClient(client)
+	var packets [][]byte
+	s.SetPluginSender(func(_ *net.UDPAddr, packet []byte) error {
+		packets = append(packets, append([]byte(nil), packet...))
+		return nil
+	})
+	if err := s.HandleTCPMessage(client, []byte{0x43}); err != nil {
+		t.Fatal(err)
+	}
+	if len(packets) != 1 || len(packets[0]) == 0 || packets[0][0] != pluginConnectionClose {
+		t.Fatalf("explicit disconnect plugin packets = %#v", packets)
+	}
+}
+
 func TestPluginRealtimeUpdateAndThrottle(t *testing.T) {
 	s, _ := pluginTestServer()
 	car := &Car{SessionID: 2, GUID: "guid-a", LastUpdate: protocol.CarUpdate{

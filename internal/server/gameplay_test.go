@@ -33,13 +33,17 @@ func newGameplayTestServer() (*Server, *Car, *Car, *TCPClient, *TCPClient, *[][]
 		secondSent = append(secondSent, append([]byte(nil), packet...))
 		return nil
 	}}
+	firstClient.HandshakeDone = true
+	secondClient.HandshakeDone = true
 	s.RegisterClient(firstClient)
 	s.RegisterClient(secondClient)
 	return s, first, second, firstClient, secondClient, &firstSent, &secondSent
 }
 
 func TestDamageAndTyreRelayExcludeSender(t *testing.T) {
-	s, first, _, firstClient, _, firstSent, secondSent := newGameplayTestServer()
+	s, first, _, firstClient, secondClient, firstSent, secondSent := newGameplayTestServer()
+	firstClient.HandshakeDone = true
+	secondClient.HandshakeDone = true
 	damage := &protocol.DamageMessage{Values: [5]float32{0.1, 0.2, 0.3, 0.4, 0.5}}
 	payload, err := protocol.MarshalDamageClientMessage(damage)
 	if err != nil {

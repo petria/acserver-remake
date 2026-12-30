@@ -89,3 +89,39 @@ func TestPluginBroadcastChatUsesServerSession(t *testing.T) {
 		t.Fatalf("broadcast = %#v, expected %x", sent, expected)
 	}
 }
+
+func TestPluginPrivateChatUsesServerSession(t *testing.T) {
+	s, addr := pluginTestServer()
+	car := &Car{SessionID: 0, GUID: "guid-a", Name: "Player", Model: "car_a", Connected: true}
+	s.cars[car.GUID] = car
+	var sent [][]byte
+	client := &TCPClient{Car: car, Send: func(packet []byte) error {
+		sent = append(sent, append([]byte(nil), packet...))
+		return nil
+	}}
+	s.RegisterClient(client)
+	writer := protocol.NewWriter()
+	_ = writer.WriteByte(0xCA)
+	_ = writer.WriteByte(car.SessionID)
+	if err := writer.WriteStringW("private testing"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.HandlePluginUDPPacket(addr, writer.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := protocol.MarshalChatMessage(&protocol.ChatMessage{SessionID: 0xFF, Text: "private testing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || !bytes.Equal(sent[0], expected) {
+		t.Fatalf("private chat = %#v, expected %x", sent, expected)
+	}
+
+	car.Conn = nil
+	if _, err := s.HandlePluginUDPPacket(addr, writer.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("disconnected private chat sent %d packets", len(sent))
+	}
+}

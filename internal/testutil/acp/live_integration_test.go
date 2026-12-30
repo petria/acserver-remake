@@ -30,9 +30,18 @@ func TestLiveServerScenarios(t *testing.T) {
 	}
 
 	for _, scenario := range ScenarioNames() {
+		switch scenario {
+		case ScenarioReconnectImmediate, ScenarioExpiration, ScenarioRaceStart, ScenarioSingleRace,
+			ScenarioReversedGrid, ScenarioReversedGridMulti, ScenarioReversedGridMultiPartial,
+			ScenarioReversedGridMultiTwoPartial, ScenarioReversedGridMultiFullSlots,
+			ScenarioReversedGridSingleSlot, ScenarioReversedGridOverSlots, ScenarioReversedGridDisconnect,
+			ScenarioReversedGridPartial:
+			// These probes require isolated configuration or are timing diagnostics.
+			continue
+		}
 		t.Run(scenario, func(t *testing.T) {
 			clientCount := 1
-			if scenario == ScenarioMulti {
+			if scenario == ScenarioMulti || scenario == ScenarioGrid || scenario == ScenarioKick || scenario == ScenarioDisconnect || scenario == ScenarioRestartRanking {
 				clientCount = 2
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

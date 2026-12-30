@@ -23,8 +23,23 @@ func (s *Server) makePingPacket(car *Car) ([]byte, error) {
 	})
 }
 
+// pingDue applies the original server-relative one-second ping threshold.
+// LastPingTime is zero for a new car, so a car joining after server startup
+// can be eligible immediately instead of waiting one second from its update.
+func pingDue(nowMilliseconds, lastPingTime int64) bool {
+	return nowMilliseconds-lastPingTime > 1000
+}
+
 func (s *Server) runPing(ctx context.Context) {
-	ticker := time.NewTicker(100 * time.Millisecond)
+	hz := s.Config().ClientSendIntervalHz
+	if hz <= 0 {
+		hz = 18
+	}
+	interval := time.Second / time.Duration(hz)
+	if interval <= 0 {
+		interval = time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -48,16 +63,17 @@ func (s *Server) sendDuePings() {
 		return
 	}
 	sender := s.udpSender
+	nowMilliseconds := s.millisecondsAt(now)
 	targets := make([]target, 0)
 	for _, car := range s.cars {
-		if !car.PingStarted || car.UDPAddr == "" || car.NextPing.IsZero() || car.NextPing.After(now) {
+		if !car.PingStarted || car.UDPAddr == "" || !pingDue(nowMilliseconds, car.LastPingTime) {
 			continue
 		}
 		address, err := net.ResolveUDPAddr("udp", car.UDPAddr)
 		if err != nil {
 			continue
 		}
-		car.NextPing = now.Add(time.Second)
+		car.LastPingTime = nowMilliseconds
 		targets = append(targets, target{address: address, car: car})
 	}
 	s.mu.Unlock()

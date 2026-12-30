@@ -59,7 +59,7 @@ func (s *Server) handleChatMessage(client *TCPClient, msg *protocol.ChatMessage,
 	if msgCar == nil {
 		return nil
 	}
-	s.broadcastTCP(payload, nil)
+	s.broadcastHandshakeTCP(payload, nil)
 	return nil
 }
 

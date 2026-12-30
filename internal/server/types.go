@@ -33,12 +33,12 @@ type Car struct {
 	PluginLastUpdate  time.Time
 	LastSeen          time.Time
 	Ping              int64
+	LastPingTime      int64
 	TimeOffset        int64
 	TargetTimeOffset  int64
 	PingCache         [50]int64
 	PingCacheIndex    int
 	PingStarted       bool
-	NextPing          time.Time
 	P2PCount          uint16
 	P2PControl        byte
 	BestLap           uint32
@@ -49,6 +49,7 @@ type Car struct {
 	Checksums         [][16]byte
 	ChecksumsReceived bool
 	Damage            [5]float32
+	MandatoryPit      byte
 	TyreCompound      string
 	IsEntryList       bool
 	Booked            bool
@@ -108,6 +109,7 @@ type Session struct {
 // payload and is responsible for adding the TCP length prefix when necessary.
 type TCPClient struct {
 	GUID          string
+	RemoteAddr    string
 	Car           *Car
 	Pickup        bool
 	Admin         bool
@@ -132,7 +134,6 @@ type Server struct {
 	realtimeInterval          uint16
 	udpSender                 func(*net.UDPAddr, []byte) error
 	pluginSender              func(*net.UDPAddr, []byte) error
-	pluginHelloPending        bool
 	blacklist                 map[string]struct{}
 	blacklistOrder            []string
 	blacklistPath             string
@@ -148,9 +149,14 @@ type Server struct {
 	checksums                 []checksumDefinition
 	carChecksums              map[string][]byte
 	currentResult             *sessionResult
+	previousResults           []*sessionResult
 	jsonResult                *jsonResult
 	resultsDir                string
 	clock                     func() time.Time
+	mustInvertGrid            bool
+	isLastRaceInverted        bool
+	stopRequested             bool
+	stopFunc                  func()
 	leaderLapCount            uint32
 	targetLap                 uint32
 	leaderHasCompletedLastLap bool
@@ -200,9 +206,9 @@ func New(cfg config.Config, entries []config.Entry) *Server {
 			IsEntryList: true,
 		}
 	}
-	if cfg.PickupModeEnabled && len(s.cars) != cfg.MaxClients {
+	if cfg.PickupModeEnabled && (cfg.MaxClients < 0 || cfg.MaxClients > len(entries)) {
 		s.logInfo("entry list/car count mismatch: MAX_CLIENTS=%d cars=%d", cfg.MaxClients, len(s.cars))
-		s.cfg.MaxClients = len(s.cars)
+		s.cfg.MaxClients = len(entries)
 	}
 	s.initChecksums(cfg, entries)
 	s.loadBlacklist()
@@ -233,6 +239,11 @@ func makeSessions(configured map[string]config.SessionConfig) []Session {
 	for _, name := range order {
 		cfg, ok := configured[name]
 		if !ok {
+			continue
+		}
+		if (name == "PRACTICE" || name == "QUALIFY") && cfg.Time == 0 {
+			// The original omits zero-time Practice and Qualify sections.
+			// Race is different: TIME=0 is the normal lap-based race form.
 			continue
 		}
 		sessionType := sessionTypeForName(name)
@@ -271,24 +282,10 @@ func sessionTypeForName(name string) SessionType {
 	}
 }
 
-// sessionType returns the public type while retaining compatibility with old
-// zero-value test fixtures whose Name identifies the session.
+// sessionType returns the numeric public type. The display name is not a
+// fallback: UDP plugins can rename a session while changing its numeric type.
 func sessionType(session Session) SessionType {
-	if session.Type != SessionBook {
-		return session.Type
-	}
-	switch strings.ToUpper(session.Name) {
-	case "BOOK":
-		return SessionBook
-	case "PRACTICE":
-		return SessionPractice
-	case "QUALIFY":
-		return SessionQualify
-	case "RACE":
-		return SessionRace
-	default:
-		return session.Type
-	}
+	return session.Type
 }
 
 // sessionWireType returns the public ACP/lobby session number.
@@ -401,20 +398,17 @@ func (s *Server) UnregisterClient(client *TCPClient) {
 	s.mu.Lock()
 	delete(s.clients, client)
 	delete(s.initialStateSent, client)
-	wasConnected := false
 	if client.Car != nil {
-		if client.Car.Conn == client {
-			client.Car.Conn = nil
+		if client.Car.Conn != client {
+			s.mu.Unlock()
+			return
 		}
-		wasConnected = client.Car.Connected
+		client.Car.Conn = nil
 		client.Car.Connected = false
 		client.Car.PingStarted = false
-		client.Car.NextPing = time.Time{}
+		client.Car.LastPingTime = 0
 	}
 	s.mu.Unlock()
-	if wasConnected {
-		s.sendPluginConnection(pluginConnectionClose, client.Car)
-	}
 }
 
 func (s *Server) SetUDPSender(sender func(*net.UDPAddr, []byte) error) {

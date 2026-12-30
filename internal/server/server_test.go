@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"net"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"acserver/internal/config"
 	"acserver/internal/protocol"
@@ -38,8 +40,11 @@ func TestConnectionVersionMismatch(t *testing.T) {
 	}
 }
 
-func TestExistingCarConnectionAccepted(t *testing.T) {
+func TestExistingCarConnectionUsesHandshakeForNonBookingType(t *testing.T) {
 	cfg := config.DefaultConfig()
+	cfg.Sessions = map[string]config.SessionConfig{
+		"PRACTICE": {Name: "Book", Time: 10},
+	}
 	s := New(cfg, []config.Entry{{Index: 0, GUID: "guid-a", Model: "car_a"}})
 	var sent [][]byte
 	client := &TCPClient{Send: func(packet []byte) error {
@@ -54,8 +59,248 @@ func TestExistingCarConnectionAccepted(t *testing.T) {
 	if err := s.HandleTCPMessage(client, data); err != nil {
 		t.Fatal(err)
 	}
-	if client.Car == nil || !client.Car.Connected || len(sent) != 1 || sent[0][0] != protocol.MsgConnectionAccepted {
+	if client.Car == nil || !client.Car.Connected || len(sent) != 1 || sent[0][0] != protocol.MsgHandshake {
 		t.Fatalf("connection state = %#v, sent = %#v", client.Car, sent)
+	}
+}
+
+func TestPracticeConnectionReceivesHandshake(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Sessions = map[string]config.SessionConfig{
+		"PRACTICE": {Name: "Practice", Time: 10},
+	}
+	s := New(cfg, []config.Entry{{Index: 0, GUID: "guid-a", Model: "car_a"}})
+	var sent [][]byte
+	client := &TCPClient{Send: func(packet []byte) error {
+		sent = append(sent, packet)
+		return nil
+	}}
+	data, err := protocol.MarshalConnectionRequest(&protocol.ConnectionRequest{
+		ClientVersion: protocol.ProtocolVersion,
+		GUID:          "guid-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.HandleTCPMessage(client, data); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || sent[0][0] != protocol.MsgHandshake {
+		t.Fatalf("practice connection responses = %#v", sent)
+	}
+}
+
+func TestBookingConnectionWaitsForSessionChange(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.PickupModeEnabled = false
+	cfg.Sessions = map[string]config.SessionConfig{
+		"BOOK":     {Name: "Book", Time: 10},
+		"PRACTICE": {Name: "Practice", Time: 10},
+	}
+	s := New(cfg, []config.Entry{{Index: 0, GUID: "guid-a", Model: "car_a"}})
+	var sent [][]byte
+	client := &TCPClient{Send: func(packet []byte) error {
+		sent = append(sent, append([]byte(nil), packet...))
+		return nil
+	}}
+	s.RegisterClient(client)
+	data, err := protocol.MarshalConnectionRequest(&protocol.ConnectionRequest{
+		ClientVersion: protocol.ProtocolVersion,
+		GUID:          "guid-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.HandleTCPMessage(client, data); err != nil {
+		t.Fatal(err)
+	}
+	if client.Car != nil || len(sent) != 0 {
+		t.Fatalf("BOOK connection was accepted early: car=%#v sent=%#v", client.Car, sent)
+	}
+
+	s.mu.Lock()
+	s.currentSession = 1
+	s.mu.Unlock()
+	if err := s.HandleTCPMessage(client, data); err != nil {
+		t.Fatal(err)
+	}
+	if client.Car == nil || len(sent) != 1 || sent[0][0] != protocol.MsgHandshake {
+		t.Fatalf("Practice retry state = %#v, sent = %#v", client.Car, sent)
+	}
+}
+
+func TestBookingNumericTypeIgnoresDisplayName(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.PickupModeEnabled = false
+	cfg.Sessions = map[string]config.SessionConfig{
+		"PRACTICE": {Name: "Practice", Time: 10},
+	}
+	s := New(cfg, []config.Entry{{Index: 0, GUID: "guid-a", Model: "car_a"}})
+	s.sessions[0].Type = SessionBook
+	var sent [][]byte
+	client := &TCPClient{Send: func(packet []byte) error {
+		sent = append(sent, packet)
+		return nil
+	}}
+	data, err := protocol.MarshalConnectionRequest(&protocol.ConnectionRequest{
+		ClientVersion: protocol.ProtocolVersion,
+		GUID:          "guid-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.HandleTCPMessage(client, data); err != nil {
+		t.Fatal(err)
+	}
+	if client.Car != nil || len(sent) != 0 {
+		t.Fatalf("numeric BOOK connection was accepted: car=%#v sent=%#v", client.Car, sent)
+	}
+}
+
+func TestReusableDuplicateGUIDUsesSessionOrder(t *testing.T) {
+	s := New(config.DefaultConfig(), nil)
+	higher := &Car{SessionID: 1, GUID: "guid-same"}
+	lower := &Car{SessionID: 0, GUID: "guid-same"}
+	s.cars = map[string]*Car{"z-private": higher, "a-private": lower}
+	for i := 0; i < 100; i++ {
+		if got := s.findReusableCarByDriverGUIDLocked("guid-same"); got != lower {
+			t.Fatalf("reusable car iteration %d = %#v, want session 0", i, got)
+		}
+	}
+
+	lower.Connected = true
+	lower.Conn = &TCPClient{}
+	if got := s.findReusableCarByDriverGUIDLocked("guid-same"); got != higher {
+		t.Fatalf("active lower car was reused: %#v", got)
+	}
+}
+
+func TestPickupActiveGUIDAllocatesAnotherSlot(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.PickupModeEnabled = true
+	cfg.MaxClients = 2
+	s := New(cfg, []config.Entry{{Index: 0, Model: "car_a"}, {Index: 1, Model: "car_a"}})
+	data, err := protocol.MarshalConnectionRequest(&protocol.ConnectionRequest{
+		ClientVersion: protocol.ProtocolVersion,
+		GUID:          "guid-same",
+		Name:          "Player",
+		RequestedCar:  "car_a",
+		Pickup:        true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := &TCPClient{Send: func([]byte) error { return nil }}
+	if err := s.HandleTCPMessage(first, data); err != nil {
+		t.Fatal(err)
+	}
+	second := &TCPClient{Send: func([]byte) error { return nil }}
+	if err := s.HandleTCPMessage(second, data); err != nil {
+		t.Fatal(err)
+	}
+	if first.Car == second.Car || first.Car.SessionID != 0 || second.Car.SessionID != 1 {
+		t.Fatalf("active GUID cars = %p/%p, %#v/%#v", first.Car, second.Car, first.Car, second.Car)
+	}
+	if !first.Car.Connected || !second.Car.Connected || first.Car.Conn != first || second.Car.Conn != second {
+		t.Fatalf("active connection state = %#v/%#v", first.Car, second.Car)
+	}
+	if s.findCarBySessionID(0) != first.Car || s.findCarBySessionID(1) != second.Car {
+		t.Fatal("duplicate GUID replacement lost an active car")
+	}
+}
+
+func TestPickupExplicitDisconnectAllowsReuseAndOldEOFCannotClearReplacement(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.PickupModeEnabled = true
+	cfg.MaxClients = 2
+	s := New(cfg, []config.Entry{{Index: 0, Model: "car_a"}, {Index: 1, Model: "car_a"}})
+	data, err := protocol.MarshalConnectionRequest(&protocol.ConnectionRequest{
+		ClientVersion: protocol.ProtocolVersion,
+		GUID:          "guid-same",
+		Name:          "Player",
+		RequestedCar:  "car_a",
+		Pickup:        true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := &TCPClient{Send: func([]byte) error { return nil }}
+	if err := s.HandleTCPMessage(first, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.HandleTCPMessage(first, []byte{0x43}); err != nil {
+		t.Fatal(err)
+	}
+	second := &TCPClient{Send: func([]byte) error { return nil }}
+	if err := s.HandleTCPMessage(second, data); err != nil {
+		t.Fatal(err)
+	}
+	if first.Car != second.Car || second.Car.SessionID != 0 || second.Car.Conn != second || !second.Car.Connected {
+		t.Fatalf("explicit reconnect state = %#v/%#v", first.Car, second.Car)
+	}
+	s.RegisterClient(first)
+	s.RegisterClient(second)
+	s.UnregisterClient(first)
+	if second.Car.Conn != second || !second.Car.Connected {
+		t.Fatalf("old EOF cleared replacement: %#v", second.Car)
+	}
+}
+
+func TestDuplicateGUIDKickAndBanPreserveOtherCar(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		ban  bool
+	}{
+		{name: "kick"},
+		{name: "ban", ban: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.PickupModeEnabled = true
+			cfg.MaxClients = 2
+			s := New(cfg, []config.Entry{{Index: 0, Model: "car_a"}, {Index: 1, Model: "car_a"}})
+			s.blacklistPath = filepath.Join(t.TempDir(), "blacklist.txt")
+			data, err := protocol.MarshalConnectionRequest(&protocol.ConnectionRequest{
+				ClientVersion: protocol.ProtocolVersion,
+				GUID:          "guid-same",
+				Name:          "Player",
+				RequestedCar:  "car_a",
+				Pickup:        true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := &TCPClient{Send: func([]byte) error { return nil }}
+			second := &TCPClient{Send: func([]byte) error { return nil }}
+			if err := s.HandleTCPMessage(first, data); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.HandleTCPMessage(second, data); err != nil {
+				t.Fatal(err)
+			}
+			s.RegisterClient(first)
+			s.RegisterClient(second)
+			if testCase.ban {
+				err = s.banCar(first.Car)
+			} else {
+				err = s.kickCar(first.Car)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if first.Car.GUID != kickedGUIDMarker {
+				t.Fatalf("target GUID = %q, want kicked marker", first.Car.GUID)
+			}
+			if second.Car.GUID != "guid-same" || second.Car.Conn != second || !second.Car.Connected {
+				t.Fatalf("other duplicate was changed: %#v", second.Car)
+			}
+			if got := s.findCarBySessionID(1); got != second.Car {
+				t.Fatalf("session lookup = %p, want other duplicate %p", got, second.Car)
+			}
+			if got := s.findCarByDriverGUID("guid-same"); got != second.Car {
+				t.Fatalf("GUID lookup = %p, want other duplicate %p", got, second.Car)
+			}
+		})
 	}
 }
 
@@ -178,10 +423,13 @@ func TestTCPChatAndSectorBroadcast(t *testing.T) {
 	car := s.CarByGUID("guid-a")
 	var received [][]byte
 	sender := &TCPClient{Car: car, Send: func([]byte) error { return nil }}
+	sender.HandshakeDone = true
 	receiver := &TCPClient{Send: func(packet []byte) error {
 		received = append(received, append([]byte(nil), packet...))
 		return nil
 	}}
+	receiver.Car = &Car{SessionID: 1}
+	receiver.HandshakeDone = true
 	s.RegisterClient(sender)
 	s.RegisterClient(receiver)
 	chat := &protocol.ChatMessage{SessionID: 0, Text: "hello"}
@@ -217,8 +465,17 @@ func TestTCPChatAndSectorBroadcast(t *testing.T) {
 }
 
 func TestUDPFirstUpdateAndPing(t *testing.T) {
+	now := time.Unix(1000, 0)
 	s := New(config.DefaultConfig(), []config.Entry{{Index: 0, GUID: "guid-a"}})
+	s.startedAt = now
+	s.sessionStarted = now
+	s.clock = func() time.Time { return now }
 	addr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 12000}
+	var packets [][]byte
+	s.SetUDPSender(func(_ *net.UDPAddr, packet []byte) error {
+		packets = append(packets, append([]byte(nil), packet...))
+		return nil
+	})
 	update := &protocol.CarUpdate{PakSequenceID: 1, RemoteTimestamp: 100, EngineRPM: 5000}
 	data, err := protocol.MarshalCarUpdate(update)
 	if err != nil {
@@ -228,14 +485,25 @@ func TestUDPFirstUpdateAndPing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(responses) != 1 || responses[0][0] != protocol.MsgPing {
-		t.Fatalf("first update responses = %#v", responses)
+	if len(responses) != 0 {
+		t.Fatalf("first update returned a synchronous response = %#v", responses)
 	}
 	car := s.CarByGUID("guid-a")
 	if car.UDPAddr != addr.String() || car.LastUpdate.EngineRPM != 5000 {
 		t.Fatalf("UDP car = %#v", car)
 	}
-	packet, _ := protocol.NewPacket(responses[0])
+	if car.LastPingTime != 0 {
+		t.Fatalf("first ping timestamp = %d, want zero", car.LastPingTime)
+	}
+	now = now.Add(1001 * time.Millisecond)
+	s.sendDuePings()
+	if len(packets) != 1 || packets[0][0] != protocol.MsgPing {
+		t.Fatalf("due ping packets = %#v", packets)
+	}
+	if car.LastPingTime != 1001 {
+		t.Fatalf("last ping timestamp = %d, want 1001", car.LastPingTime)
+	}
+	packet, _ := protocol.NewPacket(packets[0])
 	ping, err := protocol.ReadPingMessage(packet.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -244,9 +512,9 @@ func TestUDPFirstUpdateAndPing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := signedMillisecondsSince(s.startedAt)
+	before := s.signedMillisecondsSince(s.startedAt)
 	responses, err = s.HandleUDPPacket(addr, syncData)
-	after := signedMillisecondsSince(s.startedAt)
+	after := s.signedMillisecondsSince(s.startedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,8 +664,8 @@ func TestFirstUDPUpdateSendsInitialStateOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(responses) != 1 || responses[0][0] != protocol.MsgPing {
-		t.Fatalf("first update responses = %#v", responses)
+	if len(responses) != 0 {
+		t.Fatalf("first update returned a synchronous response = %#v", responses)
 	}
 	wantIDs := []byte{0x5B, 0x78, 0x49, 0x0D, 0x0E, 0x70, 0x53}
 	if len(sent) != len(wantIDs) {

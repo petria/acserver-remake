@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,13 +14,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"acserver/internal/config"
 )
 
-// Ports contains the three network endpoints used by a test server.
+// Ports contains the network endpoints used by a test server.
 type Ports struct {
-	TCP  int
-	UDP  int
-	HTTP int
+	TCP          int
+	UDP          int
+	HTTP         int
+	PluginLocal  int
+	PluginClient int
 }
 
 // ProcessSpec identifies a server binary and its configuration inputs.
@@ -28,12 +33,16 @@ type ProcessSpec struct {
 	WorkingDirectory string
 	ConfigPath       string
 	EntryListPath    string
+	EnablePlugin     bool
+	ConfigValues     map[string]map[string]string
 }
 
 // RunningServer is a temporary server process used by differential tests.
 type RunningServer struct {
-	TCPAddress string
-	UDPAddress *net.UDPAddr
+	TCPAddress          string
+	UDPAddress          *net.UDPAddr
+	PluginLocalAddress  *net.UDPAddr
+	PluginClientAddress *net.UDPAddr
 
 	cmd       *exec.Cmd
 	waitCh    chan error
@@ -89,6 +98,77 @@ func AllocatePorts() (Ports, error) {
 	return Ports{TCP: tcp, UDP: udp, HTTP: httpPort}, nil
 }
 
+// AllocatePluginPorts finds free game and UDP-plugin ports for an isolated
+// original-versus-remake plugin test.
+func AllocatePluginPorts() (Ports, error) {
+	ports, err := AllocatePorts()
+	if err != nil {
+		return Ports{}, err
+	}
+	used := map[int]bool{ports.TCP: true, ports.UDP: true, ports.HTTP: true}
+	allocateUDP := func() (int, error) {
+		for {
+			connection, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+			if err != nil {
+				return 0, err
+			}
+			port := connection.LocalAddr().(*net.UDPAddr).Port
+			_ = connection.Close()
+			if !used[port] {
+				used[port] = true
+				return port, nil
+			}
+		}
+	}
+	ports.PluginLocal, err = allocateUDP()
+	if err != nil {
+		return Ports{}, err
+	}
+	ports.PluginClient, err = allocateUDP()
+	if err != nil {
+		return Ports{}, err
+	}
+	return ports, nil
+}
+
+// PrepareRuntimeDirectory creates an isolated server working directory with
+// the same read-only game assets as sourceDirectory. Logs, results, and the
+// blacklist copy stay local to the returned directory. The caller owns the
+// returned directory and must remove it when the server is finished.
+func PrepareRuntimeDirectory(sourceDirectory string) (string, error) {
+	runtimeDirectory, err := os.MkdirTemp("", "acp-runtime-")
+	if err != nil {
+		return "", fmt.Errorf("acp: create runtime directory: %w", err)
+	}
+	cleanup := func(cause error) (string, error) {
+		_ = os.RemoveAll(runtimeDirectory)
+		return "", cause
+	}
+	for _, name := range []string{"content", "system"} {
+		source := filepath.Join(sourceDirectory, name)
+		if _, err := os.Stat(source); err != nil {
+			continue
+		}
+		if err := os.Symlink(source, filepath.Join(runtimeDirectory, name)); err != nil {
+			return cleanup(fmt.Errorf("acp: link %s: %w", name, err))
+		}
+	}
+	for _, name := range []string{"logs", "results"} {
+		if err := os.Mkdir(filepath.Join(runtimeDirectory, name), 0o755); err != nil {
+			return cleanup(fmt.Errorf("acp: create %s: %w", name, err))
+		}
+	}
+	blacklist, err := os.ReadFile(filepath.Join(sourceDirectory, "blacklist.txt"))
+	if err == nil {
+		if err := os.WriteFile(filepath.Join(runtimeDirectory, "blacklist.txt"), blacklist, 0o600); err != nil {
+			return cleanup(fmt.Errorf("acp: copy blacklist: %w", err))
+		}
+	} else if !os.IsNotExist(err) {
+		return cleanup(fmt.Errorf("acp: read blacklist: %w", err))
+	}
+	return runtimeDirectory, nil
+}
+
 // StartServer launches a server with temporary configuration files. The
 // original and remake can therefore use identical settings on separate ports.
 func StartServer(ctx context.Context, spec ProcessSpec, ports Ports) (*RunningServer, error) {
@@ -113,24 +193,40 @@ func StartServer(ctx context.Context, spec ProcessSpec, ports Ports) (*RunningSe
 	if ports.TCP <= 0 || ports.UDP <= 0 || ports.HTTP <= 0 {
 		return nil, errors.New("acp: valid TCP, UDP, and HTTP ports are required")
 	}
+	if spec.EnablePlugin && (ports.PluginLocal <= 0 || ports.PluginClient <= 0) {
+		return nil, errors.New("acp: valid UDP plugin ports are required")
+	}
 	configData, err := os.ReadFile(spec.ConfigPath)
 	if err != nil {
 		return nil, fmt.Errorf("acp: read config: %w", err)
+	}
+	configData, err = applyConfigValues(configData, spec.ConfigValues)
+	if err != nil {
+		return nil, err
 	}
 	entryData, err := os.ReadFile(spec.EntryListPath)
 	if err != nil {
 		return nil, fmt.Errorf("acp: read entry list: %w", err)
 	}
-	configData, err = rewriteINI(configData, map[string]string{
+	pluginLocalPort := "0"
+	pluginAddress := ""
+	if spec.EnablePlugin {
+		pluginLocalPort = strconv.Itoa(ports.PluginLocal)
+		pluginAddress = net.JoinHostPort("127.0.0.1", strconv.Itoa(ports.PluginClient))
+	}
+	serverValues := map[string]string{
 		"TCP_PORT":              strconv.Itoa(ports.TCP),
 		"UDP_PORT":              strconv.Itoa(ports.UDP),
 		"HTTP_PORT":             strconv.Itoa(ports.HTTP),
 		"ADMIN_PASSWORD":        TestAdminPassword,
-		"PICKUP_MODE_ENABLED":   "1",
 		"REGISTER_TO_LOBBY":     "0",
-		"UDP_PLUGIN_LOCAL_PORT": "0",
-		"UDP_PLUGIN_ADDRESS":    "",
-	})
+		"UDP_PLUGIN_LOCAL_PORT": pluginLocalPort,
+		"UDP_PLUGIN_ADDRESS":    pluginAddress,
+	}
+	if values, ok := spec.ConfigValues["SERVER"]; !ok || values["PICKUP_MODE_ENABLED"] == "" {
+		serverValues["PICKUP_MODE_ENABLED"] = "1"
+	}
+	configData, err = rewriteINI(configData, serverValues)
 	if err != nil {
 		return nil, err
 	}
@@ -175,6 +271,10 @@ func StartServer(ctx context.Context, spec ProcessSpec, ports Ports) (*RunningSe
 		waitCh:     waitCh,
 		tempDir:    tempDir,
 		logFile:    logFile,
+	}
+	if spec.EnablePlugin {
+		running.PluginLocalAddress = &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: ports.PluginLocal}
+		running.PluginClientAddress = &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: ports.PluginClient}
 	}
 	if err := waitForTCP(ctx, ports.TCP); err != nil {
 		_ = cmd.Process.Kill()
@@ -231,6 +331,61 @@ func waitForTCP(ctx context.Context, port int) error {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+func applyConfigValues(data []byte, overrides map[string]map[string]string) ([]byte, error) {
+	if len(overrides) == 0 {
+		return data, nil
+	}
+	document, err := config.ParseINI(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("acp: parse config overrides: %w", err)
+	}
+	for section, values := range overrides {
+		section = strings.ToUpper(section)
+		if document.Sections[section] == nil {
+			document.Sections[section] = make(map[string]string)
+		}
+		for key, value := range values {
+			document.Sections[section][strings.ToUpper(key)] = value
+		}
+	}
+	sections := make([]string, 0, len(document.Sections))
+	seen := make(map[string]bool, len(document.Sections))
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if len(trimmed) < 2 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {
+			continue
+		}
+		section := strings.ToUpper(strings.TrimSpace(trimmed[1 : len(trimmed)-1]))
+		if !seen[section] {
+			sections = append(sections, section)
+			seen[section] = true
+		}
+	}
+	remainingSections := make([]string, 0, len(document.Sections))
+	for section := range document.Sections {
+		if !seen[section] {
+			remainingSections = append(remainingSections, section)
+		}
+	}
+	sort.Strings(remainingSections)
+	sections = append(sections, remainingSections...)
+	var output strings.Builder
+	for _, section := range sections {
+		fmt.Fprintf(&output, "[%s]\n", section)
+		values := document.Sections[section]
+		keys := make([]string, 0, len(values))
+		for key := range values {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			fmt.Fprintf(&output, "%s=%s\n", key, values[key])
+		}
+		output.WriteString("\n")
+	}
+	return []byte(output.String()), nil
 }
 
 func rewriteINI(data []byte, values map[string]string) ([]byte, error) {

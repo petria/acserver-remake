@@ -54,7 +54,7 @@ func (s *Server) raceOverTimeMillisecondsLocked() int64 {
 }
 
 func (s *Server) resultScreenTimeMillisecondsLocked() int64 {
-	return int64(rawIntSetting(s.cfg, "RESULT_SCREEN_TIME", 10)) * 1000
+	return int64(resultScreenTimeSeconds(s.cfg)) * 1000
 }
 
 // allConnectedCarsFinishedLocked reports whether every handshake-complete car
@@ -164,7 +164,6 @@ func (s *Server) sessionStep(now time.Time) {
 		s.updateTimedSessionLocked(nowMilliseconds)
 		session := &s.sessions[s.currentSession]
 		typeOfSession := sessionType(*session)
-
 		if (typeOfSession == SessionPractice || typeOfSession == SessionQualify) &&
 			session.sessionOverFlag && !s.hasSentRaceOverPacket {
 			session.EndTime = s.sessionStartMillisecondsLocked() + session.Time*60000

@@ -318,18 +318,33 @@ func (s *Server) sendPluginPacket(packet []byte) {
 
 func (s *Server) sendPluginChatToCar(carID byte, text string) error {
 	s.mu.RLock()
-	var client *TCPClient
+	var car *Car
 	for candidate := range s.clients {
 		if candidate.Car != nil && candidate.Car.SessionID == carID {
-			client = candidate
+			car = candidate.Car
 			break
 		}
 	}
+	if car == nil {
+		for _, candidate := range s.cars {
+			if candidate != nil && candidate.SessionID == carID {
+				car = candidate
+				break
+			}
+		}
+	}
+	var client *TCPClient
+	if car != nil {
+		client = car.Conn
+	}
 	s.mu.RUnlock()
-	if client == nil {
+	if car == nil {
 		return ErrCarNotFound
 	}
-	packet, err := protocol.MarshalChatMessage(&protocol.ChatMessage{SessionID: carID, Text: text})
+	if client == nil {
+		return nil
+	}
+	packet, err := protocol.MarshalChatMessage(&protocol.ChatMessage{SessionID: 0xFF, Text: text})
 	if err != nil {
 		return err
 	}
@@ -339,7 +354,7 @@ func (s *Server) sendPluginChatToCar(carID byte, text string) error {
 func (s *Server) kickPluginCar(carID byte) error {
 	car := s.findCarBySessionID(carID)
 	if car == nil {
-		return ErrCarNotFound
+		return fmt.Errorf("ERROR: ACSP_KICK_USER index %d out of bound", carID)
 	}
 	return s.kickCar(car)
 }

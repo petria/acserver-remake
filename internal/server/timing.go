@@ -1,10 +1,6 @@
 package server
 
-import (
-	"time"
-
-	"acserver/internal/protocol"
-)
+import "acserver/internal/protocol"
 
 // resetConnectionTiming matches the fresh main.Connection created by the
 // original NewConnectionTCP. A reconnect must not reuse the previous
@@ -21,7 +17,7 @@ func resetConnectionTiming(car *Car) {
 	car.TimeOffset = 0
 	car.TargetTimeOffset = 0
 	car.PingStarted = false
-	car.NextPing = time.Time{}
+	car.LastPingTime = 0
 }
 
 // updatePingAverage reproduces the original 50-entry ping cache. Zero entries

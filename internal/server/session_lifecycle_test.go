@@ -170,6 +170,46 @@ func TestQualifyExpirationWithEmptyEntryList(t *testing.T) {
 	}
 }
 
+func TestMakeSessionsOmitsZeroTimePracticeAndQualify(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Sessions = map[string]config.SessionConfig{
+		"PRACTICE": {Name: "Practice", Time: 0},
+		"QUALIFY":  {Name: "Qualify", Time: 0},
+		"RACE":     {Name: "Race", Laps: 5},
+	}
+	sessions := makeSessions(cfg.Sessions)
+	if len(sessions) != 1 || sessions[0].Type != SessionRace || sessions[0].Laps != 5 {
+		t.Fatalf("sessions = %#v, want only lap-based Race", sessions)
+	}
+
+	cfg.Sessions["PRACTICE"] = config.SessionConfig{Name: "Practice", Time: 10}
+	sessions = makeSessions(cfg.Sessions)
+	if len(sessions) != 2 || sessions[0].Type != SessionPractice || sessions[1].Type != SessionRace {
+		t.Fatalf("sessions with nonzero Practice = %#v", sessions)
+	}
+}
+
+func TestResultScreenTimeZeroUsesDefault(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  int
+	}{
+		{value: "0", want: 10},
+		{value: "20", want: 20},
+		{value: "60", want: 60},
+	} {
+		document, err := config.ParseINI(strings.NewReader("[SERVER]\nRESULT_SCREEN_TIME=" + test.value + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := config.DefaultConfig()
+		cfg.Raw = document
+		if got := resultScreenTimeSeconds(cfg); got != test.want {
+			t.Errorf("RESULT_SCREEN_TIME=%s produced %d, want %d", test.value, got, test.want)
+		}
+	}
+}
+
 func newTimedRaceLifecycleFixture(t *testing.T, extraLap bool) *resultTestFixture {
 	t.Helper()
 	fixture := newResultTestFixture(t, map[string]config.SessionConfig{

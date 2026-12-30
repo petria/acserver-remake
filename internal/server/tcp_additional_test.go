@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"acserver/internal/config"
+	"acserver/internal/protocol"
 )
 
 type shortTestWriter struct {
@@ -59,6 +60,54 @@ func TestServeTCPConnReadError(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("TCP connection handler did not stop")
+	}
+}
+
+func TestServeTCPConnEOFDoesNotEmitPluginConnectionClosed(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.UDPPluginAddress = "127.0.0.1:9600"
+	s := New(cfg, []config.Entry{{Index: 0, GUID: "guid-a", Model: "car_a"}})
+	var pluginPackets [][]byte
+	s.SetPluginSender(func(_ *net.UDPAddr, packet []byte) error {
+		pluginPackets = append(pluginPackets, append([]byte(nil), packet...))
+		return nil
+	})
+	serverConn, clientConn := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		s.serveTCPConn(serverConn)
+		close(done)
+	}()
+	request, err := protocol.MarshalConnectionRequest(&protocol.ConnectionRequest{
+		ClientVersion: protocol.ProtocolVersion,
+		GUID:          "guid-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := protocol.MarshalTCPFrame(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clientConn.Write(frame); err != nil {
+		t.Fatal(err)
+	}
+	if err := clientConn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := protocol.ReadTCPFrame(clientConn); err != nil {
+		t.Fatal(err)
+	}
+	_ = clientConn.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TCP connection handler did not stop after EOF")
+	}
+	for _, packet := range pluginPackets {
+		if len(packet) > 0 && packet[0] == pluginConnectionClose {
+			t.Fatalf("TCP EOF emitted plugin connection-closed packet: %x", packet)
+		}
 	}
 }
 

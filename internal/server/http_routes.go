@@ -28,7 +28,7 @@ func currentSessionIsBooking(s *Server) bool {
 		return false
 	}
 	session := s.sessions[s.currentSession]
-	return sessionType(session) == SessionBook || session.Name == "BOOK"
+	return sessionType(session) == SessionBook
 }
 
 func serveHTTPSubscribe(w http.ResponseWriter, r *http.Request, s *Server) {

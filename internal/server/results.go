@@ -33,16 +33,37 @@ type sessionCarResult struct {
 // original ranking contains car indexes; session IDs are the stable equivalent
 // for the remake's map-backed car storage.
 type sessionResult struct {
-	order []byte
-	cars  map[byte]sessionCarResult
+	// order is the live ranking used by the remake's map-backed results.
+	// bestLapRank is the original server's name for the same slice. Keeping
+	// both headers pointed at one backing array makes the recovered layout
+	// explicit without maintaining two independent rankings.
+	order       []byte
+	bestLapRank []byte
+	cars        map[byte]sessionCarResult
 }
 
 func newSessionResult(cars []carListCar) *sessionResult {
+	return newSessionResultFrom(nil, cars)
+}
+
+// newSessionResultFrom reproduces NewSessionResult. A new result starts with
+// fresh per-car values and the no-lap sentinel. Only the ranking is carried
+// over, and only when the old ranking has the same number of entries.
+func newSessionResultFrom(old *sessionResult, cars []carListCar) *sessionResult {
 	result := &sessionResult{cars: make(map[byte]sessionCarResult)}
 	for _, car := range cars {
 		result.ensure(car)
 	}
+	result.bestLapRank = result.order
+	if old != nil && len(old.order) == len(cars) {
+		result.setOrder(old.order)
+	}
 	return result
+}
+
+func (r *sessionResult) setOrder(order []byte) {
+	r.order = append([]byte(nil), order...)
+	r.bestLapRank = r.order
 }
 
 func (r *sessionResult) ensure(car carListCar) {
@@ -56,6 +77,7 @@ func (r *sessionResult) ensure(car carListCar) {
 		return
 	}
 	r.order = append(r.order, car.sessionID)
+	r.bestLapRank = r.order
 	r.cars[car.sessionID] = sessionCarResult{bestLap: noLapTime}
 }
 
@@ -82,27 +104,52 @@ func (r *sessionResult) sort(sessionType byte, cars []carListCar) {
 	for _, car := range cars {
 		connected[car.sessionID] = car.connected
 	}
-	sort.SliceStable(r.order, func(i, j int) bool {
-		left := r.order[i]
-		right := r.order[j]
-		leftState := r.cars[left]
-		rightState := r.cars[right]
-		switch sessionType {
-		case resultSessionPractice, resultSessionQualify:
-			if leftState.bestLap != rightState.bestLap {
-				return leftState.bestLap < rightState.bestLap
-			}
-			return connected[left] && !connected[right]
-		case resultSessionRace:
-			if leftState.lapCount != rightState.lapCount {
-				return leftState.lapCount > rightState.lapCount
-			}
-			if leftState.totalTime != rightState.totalTime {
-				return leftState.totalTime < rightState.totalTime
-			}
+	sorter := &sessionResultSorter{result: r, connected: connected, sessionType: sessionType}
+	if !sort.IsSorted(sorter) {
+		legacySort(sorter)
+	}
+}
+
+// sortLegacy is retained for callers that used the old lead-change path. The
+// original SessionResult.Sort has the same IsSorted followed by legacy sort
+// behavior for every session type.
+func (r *sessionResult) sortLegacy(sessionType byte, cars []carListCar) {
+	r.sort(sessionType, cars)
+}
+
+type sessionResultSorter struct {
+	result      *sessionResult
+	connected   map[byte]bool
+	sessionType byte
+}
+
+func (s *sessionResultSorter) Len() int {
+	return len(s.result.order)
+}
+
+func (s *sessionResultSorter) Swap(i, j int) {
+	s.result.order[i], s.result.order[j] = s.result.order[j], s.result.order[i]
+	s.result.bestLapRank = s.result.order
+}
+
+func (s *sessionResultSorter) Less(i, j int) bool {
+	left := s.result.order[i]
+	right := s.result.order[j]
+	leftState := s.result.cars[left]
+	rightState := s.result.cars[right]
+	if s.sessionType == resultSessionPractice || s.sessionType == resultSessionQualify {
+		if leftState.bestLap != rightState.bestLap {
+			return leftState.bestLap < rightState.bestLap
 		}
-		return false
-	})
+		return s.connected[left] && !s.connected[right]
+	}
+	if leftState.lapCount != rightState.lapCount {
+		return leftState.lapCount > rightState.lapCount
+	}
+	if leftState.totalTime != rightState.totalTime {
+		return leftState.totalTime < rightState.totalTime
+	}
+	return false
 }
 
 // jsonDriver, jsonCarDef, jsonResultLine, jsonLap and jsonResult mirror the
@@ -332,9 +379,10 @@ func (s *Server) logInfoLocked(format string, args ...any) {
 	}
 }
 
-// resetSessionStateLocked starts a fresh result and JSON state for the current
-// session. RestartSession uses this path without finalizing the old result.
-func (s *Server) resetSessionStateLocked(now time.Time) {
+// resetSessionTimingLocked resets the timing and per-car flags for the current
+// session without replacing CurrentSessionResult. The original broadcasts the
+// grid before installing the next result, so this separation is significant.
+func (s *Server) resetSessionTimingLocked(now time.Time) {
 	if len(s.sessions) == 0 {
 		return
 	}
@@ -357,13 +405,38 @@ func (s *Server) resetSessionStateLocked(now time.Time) {
 		car.HasLap = false
 		car.LastLapTimestamp = 0
 	}
-	s.currentResult = newSessionResult(s.carListCarsLocked())
-	s.jsonResult = newJSONResult(*session, s.cfg)
+}
+
+// resetSessionResultLocked installs a fresh result and JSON state. When old is
+// supplied, only its ranking is considered for preservation, matching
+// NewSessionResult(oldSessionResult).
+func (s *Server) resetSessionResultLocked(old *sessionResult) {
+	if len(s.sessions) == 0 {
+		return
+	}
+	session := s.sessions[s.currentSession]
+	s.currentResult = newSessionResultFrom(old, s.carListCarsLocked())
+	s.jsonResult = newJSONResult(session, s.cfg)
 	s.leaderLapCount = 0
 	s.targetLap = 0
 	s.leaderHasCompletedLastLap = false
 	s.hasSentRaceOverPacket = false
 	s.dynOverTime = 0
+}
+
+// resetSessionStateLocked starts a fresh result and JSON state for the current
+// session. It is used by callers that do not need the original broadcast
+// ordering. Transition code uses the two helpers above explicitly.
+func (s *Server) resetSessionStateLocked(now time.Time, old ...*sessionResult) {
+	if len(s.sessions) == 0 {
+		return
+	}
+	s.resetSessionTimingLocked(now)
+	var previous *sessionResult
+	if len(old) > 0 {
+		previous = old[0]
+	}
+	s.resetSessionResultLocked(previous)
 }
 
 func (s *Server) ensureSessionResultLocked() []carListCar {

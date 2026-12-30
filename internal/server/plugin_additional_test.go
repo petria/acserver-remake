@@ -89,48 +89,50 @@ func TestPluginCommandValidation(t *testing.T) {
 		"PRACTICE": {Name: "Practice", Time: 10},
 		"RACE":     {Name: "Race", Laps: 2},
 	}
-	s := New(cfg, nil)
-	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xC8, 1}); err == nil {
-		t.Fatal("expected truncated interval error")
+	newServer := func() *Server { return New(cfg, nil) }
+	s := newServer()
+	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xC8, 1}); err != nil || s.RealtimeInterval() != 0 {
+		t.Fatalf("truncated interval = %d, %v", s.RealtimeInterval(), err)
 	}
-	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xC8, 1, 0, 0}); err == nil {
-		t.Fatal("expected trailing interval error")
+	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xC8, 1, 0, 0}); err != nil || s.RealtimeInterval() != 1 {
+		t.Fatalf("padded interval = %d, %v", s.RealtimeInterval(), err)
 	}
 	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xC8, 1, 0}); err != nil || s.RealtimeInterval() != 1 {
 		t.Fatalf("interval = %d, %v", s.RealtimeInterval(), err)
 	}
-	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xCC}); err == nil {
-		t.Fatal("expected truncated session index error")
+	query := newServer()
+	if responses, err := query.HandlePluginUDPPacket(addr, []byte{0xCC}); err != nil || len(responses) != 1 {
+		t.Fatalf("truncated session query responses = %d, %v", len(responses), err)
 	}
-	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xCC, 0, 0, 0}); err == nil {
-		t.Fatal("expected trailing session index error")
+	if responses, err := query.HandlePluginUDPPacket(addr, []byte{0xCC, 0, 0, 0}); err != nil || len(responses) != 1 {
+		t.Fatalf("padded session query responses = %d, %v", len(responses), err)
 	}
-	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xCC, 99, 0}); err == nil {
-		t.Fatal("expected out-of-range session index error")
+	if _, err := query.HandlePluginUDPPacket(addr, []byte{0xCC, 99, 0}); err == nil || err.Error() != "ERROR: ACSP_GET_SESSION_INFO out of bounds: 99" {
+		t.Fatalf("out-of-range session query error = %v", err)
 	}
-	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xCC, 255, 255}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xCF, 0}); err == nil {
-		t.Fatal("expected trailing next-session error")
-	}
-	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xCF}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xD0, 0}); err == nil {
-		t.Fatal("expected trailing restart error")
-	}
-	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xD0}); err != nil {
+	if _, err := query.HandlePluginUDPPacket(addr, []byte{0xCC, 255, 255}); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, id := range []byte{0xC9, 0xCA, 0xCD, 0xCE} {
-		if _, err := s.HandlePluginUDPPacket(addr, []byte{id}); err == nil {
-			t.Fatalf("plugin message %x accepted a truncated packet", id)
+	controls := newServer()
+	if _, err := controls.HandlePluginUDPPacket(addr, []byte{0xCF, 0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controls.HandlePluginUDPPacket(addr, []byte{0xD0, 0}); err != nil {
+		t.Fatal(err)
+	}
+
+	truncated := newServer()
+	for _, id := range []byte{0xC9, 0xCA, 0xCD} {
+		if _, err := truncated.HandlePluginUDPPacket(addr, []byte{id}); err != nil {
+			t.Fatalf("plugin message %x rejected a truncated packet: %v", id, err)
 		}
 	}
-	if _, err := s.HandlePluginUDPPacket(addr, []byte{0xFF}); !errors.Is(err, ErrUnknownMessage) {
-		t.Fatalf("unknown plugin error = %v", err)
+	if _, err := truncated.HandlePluginUDPPacket(addr, []byte{0xCE}); err == nil || err.Error() != "ERROR: ACSP_KICK_USER index 0 out of bound" {
+		t.Fatalf("truncated kick error = %v", err)
+	}
+	if responses, err := truncated.HandlePluginUDPPacket(addr, []byte{0xFF}); err != nil || len(responses) != 0 {
+		t.Fatalf("unknown plugin responses = %d, %v", len(responses), err)
 	}
 
 	for _, test := range []struct {
@@ -148,15 +150,12 @@ func TestPluginCommandValidation(t *testing.T) {
 		if _, err := s.HandlePluginUDPPacket(addr, writer.Bytes()); err != nil {
 			t.Fatal(err)
 		}
-		truncated := writer.Bytes()[:len(writer.Bytes())-1]
-		if _, err := s.HandlePluginUDPPacket(addr, truncated); err == nil {
-			t.Fatalf("expected truncated plugin text error for %x", test.id)
-		}
 		trailing := append(append([]byte(nil), writer.Bytes()...), 0)
-		if _, err := s.HandlePluginUDPPacket(addr, trailing); err == nil {
-			t.Fatalf("expected trailing plugin text error for %x", test.id)
+		if _, err := s.HandlePluginUDPPacket(addr, trailing); err != nil {
+			t.Fatalf("padded plugin text rejected for %x: %v", test.id, err)
 		}
 	}
+	s = newServer()
 	writer := protocol.NewWriter()
 	_ = writer.WriteByte(0xD1)
 	_ = writer.WriteStringW("/unknown")

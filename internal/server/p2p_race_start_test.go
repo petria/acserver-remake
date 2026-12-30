@@ -136,7 +136,7 @@ func TestRaceStartTimingOffsetsAndThrottle(t *testing.T) {
 	s := New(config.DefaultConfig(), nil)
 	s.startedAt = base
 	s.sessionStarted = base
-	s.sessions = []Session{{Name: "Practice", StartTime: 0}}
+	s.sessions = []Session{{Name: "Practice", Type: SessionPractice, StartTime: 0}}
 	s.currentSession = 0
 	s.lastRaceStart = base
 

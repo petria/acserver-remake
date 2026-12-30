@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -76,7 +78,7 @@ func TestLobbyClientPingRequest(t *testing.T) {
 	cfg.UDPPort = 9601
 	cfg.TCPPort = 9602
 	cfg.Sessions = map[string]config.SessionConfig{
-		"PRACTICE": {Name: "Practice", Time: 0},
+		"PRACTICE": {Name: "Practice", Time: 10},
 	}
 	s := New(cfg, []config.Entry{{Index: 0, GUID: "guid-a"}})
 	car := s.CarByGUID("guid-a")
@@ -89,9 +91,18 @@ func TestLobbyClientPingRequest(t *testing.T) {
 	if path != "/ping" {
 		t.Fatalf("path = %q", path)
 	}
-	expected := "port=9601&tcp_port=9602&timeleft=0&clients=1&pickup=0"
-	if query != expected {
-		t.Fatalf("query = %q, want %q", query, expected)
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"port": "9601", "tcp_port": "9602", "clients": "1", "pickup": "0"} {
+		if got := values.Get(key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	timeLeft, err := strconv.Atoi(values.Get("timeleft"))
+	if err != nil || timeLeft < 599 || timeLeft > 600 {
+		t.Fatalf("timeleft = %q, want a value near 600 seconds", values.Get("timeleft"))
 	}
 }
 

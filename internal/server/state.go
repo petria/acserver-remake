@@ -32,13 +32,9 @@ func (s *Server) dynamicGripValue() float32 {
 // dynamicGripValueLocked returns the grip used by session and leaderboard
 // messages. The caller must hold s.mu for reading or writing.
 func (s *Server) dynamicGripValueLocked() float32 {
-	if s.dynamicGrip != 0 {
-		return s.dynamicGrip
-	}
-	if len(s.sessions) > 0 && s.sessions[s.currentSession].DynamicGrip != 0 {
-		return s.sessions[s.currentSession].DynamicGrip
-	}
-	return 1
+	// New initializes this from SESSION_START, whose default is 100. Keep an
+	// explicitly configured zero instead of treating it as missing state.
+	return s.dynamicGrip
 }
 
 func (s *Server) sunAngleValue() float32 {
@@ -126,14 +122,11 @@ func sectionFloat(cfg config.Config, section, key string, fallback float32) floa
 // not needed for wire compatibility.
 func initialDynamicGrip(cfg config.Config, seed uint32) float32 {
 	start := sectionInt(cfg, "DYNAMIC_TRACK", "SESSION_START", 100)
-	if start <= 0 {
-		start = 100
-	}
 	randomness := sectionInt(cfg, "DYNAMIC_TRACK", "RANDOMNESS", 0)
 	rng := rand.New(rand.NewSource(int64(seed)))
 	variation := (rng.Float32()*2 - 1) * float32(randomness) / 100
 	grip := float32(start)/100 + variation
-	if grip <= 0 {
+	if grip < 0 {
 		return 0.01
 	}
 	return grip
@@ -180,7 +173,7 @@ func makeWeatherState(cfg config.Config, seed uint32) WeatherState {
 	ambientVariation := sectionFloat(cfg, section, "VARIATION_AMBIENT", 0)
 	roadVariation := sectionFloat(cfg, section, "VARIATION_ROAD", 0)
 	state.Ambient = ambientBase + (rng.Float32()*2-1)*ambientVariation
-	state.Road = roadBase + (rng.Float32()*2-1)*roadVariation
+	state.Road = state.Ambient + roadBase + (rng.Float32()*2-1)*roadVariation
 	state.WindSpeed = int16(sectionInt(cfg, section, "WIND_SPEED", 0))
 	state.WindDirection = int16(sectionInt(cfg, section, "WIND_DIRECTION", 0))
 	return state

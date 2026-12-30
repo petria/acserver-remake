@@ -11,25 +11,27 @@ import (
 )
 
 type carListCar struct {
-	sessionID   byte
-	guid        string
-	model       string
-	skin        string
-	name        string
-	team        string
-	nation      string
-	spectator   bool
-	connected   bool
-	ping        int64
-	tyre        string
-	ballast     float32
-	restrictor  float32
-	p2pCount    uint16
-	p2pControl  byte
-	bestLap     uint32
-	bestLapCuts uint16
-	bestLapFlag byte
-	hasLap      bool
+	sessionID    byte
+	guid         string
+	model        string
+	skin         string
+	name         string
+	team         string
+	nation       string
+	spectator    bool
+	connected    bool
+	ping         int64
+	tyre         string
+	ballast      float32
+	restrictor   float32
+	p2pCount     uint16
+	p2pControl   byte
+	bestLap      uint32
+	bestLapCuts  uint16
+	bestLapFlag  byte
+	hasLap       bool
+	damage       [5]float32
+	mandatoryPit byte
 }
 
 func boolByte(value bool) byte {
@@ -58,6 +60,14 @@ func rawIntSetting(cfg config.Config, key string, fallback int) int {
 	return parsed
 }
 
+func resultScreenTimeSeconds(cfg config.Config) int {
+	value := rawIntSetting(cfg, "RESULT_SCREEN_TIME", 10)
+	if value == 0 {
+		return 10
+	}
+	return value
+}
+
 func rawBoolSetting(cfg config.Config, key string, fallback bool) bool {
 	value, ok := rawSetting(cfg, key)
 	if !ok || value == "" {
@@ -74,7 +84,7 @@ func rawBoolSetting(cfg config.Config, key string, fallback bool) bool {
 }
 
 func rawPercentSetting(cfg config.Config, key string) float32 {
-	return rawPercentSettingWithFallback(cfg, key, 1)
+	return rawPercentSettingWithFallback(cfg, key, 0)
 }
 
 func rawPercentSettingWithFallback(cfg config.Config, key string, fallback float32) float32 {
@@ -107,25 +117,27 @@ func carFromEntry(entry config.Entry) carListCar {
 
 func carFromCar(car *Car) carListCar {
 	return carListCar{
-		sessionID:   car.SessionID,
-		guid:        car.GUID,
-		model:       car.Model,
-		skin:        car.Skin,
-		name:        car.Name,
-		team:        car.Team,
-		nation:      car.Nation,
-		spectator:   car.Spectator,
-		connected:   car.Conn != nil && car.Connected,
-		ping:        car.Ping,
-		tyre:        car.TyreCompound,
-		ballast:     car.Ballast,
-		restrictor:  car.Restrictor,
-		p2pCount:    car.P2PCount,
-		p2pControl:  car.P2PControl,
-		bestLap:     car.BestLap,
-		bestLapCuts: car.BestLapCuts,
-		bestLapFlag: car.BestLapFlag,
-		hasLap:      car.HasLap,
+		sessionID:    car.SessionID,
+		guid:         car.GUID,
+		model:        car.Model,
+		skin:         car.Skin,
+		name:         car.Name,
+		team:         car.Team,
+		nation:       car.Nation,
+		spectator:    car.Spectator,
+		connected:    car.Conn != nil && car.Connected,
+		ping:         car.Ping,
+		tyre:         car.TyreCompound,
+		ballast:      car.Ballast,
+		restrictor:   car.Restrictor,
+		p2pCount:     car.P2PCount,
+		p2pControl:   car.P2PControl,
+		bestLap:      car.BestLap,
+		bestLapCuts:  car.BestLapCuts,
+		bestLapFlag:  car.BestLapFlag,
+		hasLap:       car.HasLap,
+		damage:       car.Damage,
+		mandatoryPit: car.MandatoryPit,
 	}
 }
 
@@ -235,7 +247,7 @@ func (s *Server) marshalHandshake(car *Car) ([]byte, error) {
 		return nil, err
 	}
 	w.WriteFloat32(s.sunAngleValue())
-	w.WriteInt16(int16(rawIntSetting(cfg, "ALLOWED_TYRES_OUT", 2)))
+	w.WriteInt16(int16(rawIntSetting(cfg, "ALLOWED_TYRES_OUT", 0)))
 	_ = w.WriteByte(boolByte(rawBoolSetting(cfg, "TYRE_BLANKETS_ALLOWED", false)))
 	_ = w.WriteByte(byte(cfg.TCAllowed))
 	_ = w.WriteByte(byte(cfg.ABSAllowed))
@@ -245,10 +257,10 @@ func (s *Server) marshalHandshake(car *Car) ([]byte, error) {
 	w.WriteFloat32(rawPercentSetting(cfg, "DAMAGE_MULTIPLIER"))
 	w.WriteFloat32(rawPercentSetting(cfg, "FUEL_RATE"))
 	w.WriteFloat32(rawPercentSetting(cfg, "TYRE_WEAR_RATE"))
-	_ = w.WriteByte(boolByte(rawBoolSetting(cfg, "FORCE_VIRTUAL_MIRROR", true)))
+	_ = w.WriteByte(boolByte(rawBoolSetting(cfg, "FORCE_VIRTUAL_MIRROR", false)))
 	_ = w.WriteByte(byte(rawIntSetting(cfg, "MAX_CONTACTS_PER_KM", 5)))
 	w.WriteUint32(uint32(cfg.RaceOverTime) * 1000)
-	w.WriteUint32(uint32(rawIntSetting(cfg, "RESULT_SCREEN_TIME", 10)) * 1000)
+	w.WriteUint32(uint32(resultScreenTimeSeconds(cfg)) * 1000)
 	_ = w.WriteByte(boolByte(cfg.HasExtraLap))
 	_ = w.WriteByte(boolByte(rawBoolSetting(cfg, "RACE_GAS_PENALTY_DISABLED", false)))
 	w.WriteUint16(uint16(rawIntSetting(cfg, "RACE_PIT_WINDOW_START", 0)))
@@ -310,16 +322,19 @@ func (s *Server) sendCarList(client *TCPClient, start byte) error {
 	}
 	cars := s.carListCars()
 	startIndex := int(start)
-	if startIndex > len(cars) {
-		startIndex = len(cars)
+	w := protocol.NewWriter()
+	_ = w.WriteByte(0x40)
+	_ = w.WriteByte(start)
+	if startIndex >= len(cars) {
+		// The original uses byte-sized subtraction for the count even when
+		// the requested start is beyond the car list, then sends no entries.
+		_ = w.WriteByte(byte(len(cars) - startIndex))
+		return sendTCP(client, w.Bytes())
 	}
 	count := len(cars) - startIndex
 	if count > 10 {
 		count = 10
 	}
-	w := protocol.NewWriter()
-	_ = w.WriteByte(0x40)
-	_ = w.WriteByte(start)
 	_ = w.WriteByte(byte(count))
 	for _, car := range cars[startIndex : startIndex+count] {
 		_ = w.WriteByte(car.sessionID)
@@ -340,7 +355,7 @@ func (s *Server) sendCarList(client *TCPClient, start byte) error {
 		}
 		_ = w.WriteByte(boolByte(car.spectator))
 		for i := 0; i < 5; i++ {
-			w.WriteFloat32(0)
+			w.WriteFloat32(car.damage[i])
 		}
 	}
 	return sendTCP(client, w.Bytes())

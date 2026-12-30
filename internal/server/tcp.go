@@ -35,7 +35,7 @@ func (s *Server) ServeTCP(ctx context.Context, listener net.Listener) error {
 }
 
 func (s *Server) serveTCPConn(conn net.Conn) {
-	client := &TCPClient{}
+	client := &TCPClient{RemoteAddr: conn.RemoteAddr().String()}
 	client.Send = func(payload []byte) error {
 		frame, err := protocol.MarshalTCPFrame(payload)
 		if err != nil {
@@ -59,6 +59,9 @@ func (s *Server) serveTCPConn(conn net.Conn) {
 			return
 		}
 		if err := s.HandleTCPMessage(client, payload); err != nil {
+			if errors.Is(err, ErrConnectionRejected) || errors.Is(err, ErrAuthenticationDenied) {
+				return
+			}
 			operation := "tcp message"
 			if len(payload) > 0 {
 				operation = fmt.Sprintf("tcp message from %s id 0x%02X len %d", conn.RemoteAddr(), payload[0], len(payload))

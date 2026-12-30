@@ -81,7 +81,7 @@ func (s *Server) sendInitialState(client *TCPClient) error {
 			return err
 		}
 		messages = append(messages, packet)
-		packet, err = protocol.MarshalMandatoryPitServerMessage(car.sessionID, &protocol.MandatoryPitMessage{State: 0})
+		packet, err = protocol.MarshalMandatoryPitServerMessage(car.sessionID, &protocol.MandatoryPitMessage{State: car.mandatoryPit})
 		if err != nil {
 			return err
 		}
@@ -93,11 +93,13 @@ func (s *Server) sendInitialState(client *TCPClient) error {
 	}
 	messages = append(messages, packet)
 	drs := s.drsValue()
-	packet, err = protocol.MarshalDRSMessage(&drs)
-	if err != nil {
-		return err
+	if len(drs.Zones) > 0 {
+		packet, err = protocol.MarshalDRSMessage(&drs)
+		if err != nil {
+			return err
+		}
+		messages = append(messages, packet)
 	}
-	messages = append(messages, packet)
 
 	for _, message := range messages {
 		if err := sendTCP(client, message); err != nil {

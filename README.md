@@ -45,7 +45,7 @@ When `REGISTER_TO_LOBBY=1`, startup also sends lobby registration and periodic p
 - `protocol/state-machines.md` describes recovered state transitions.
 - `COVERAGE.md` lists implemented and unresolved behavior.
 
-The original Windows x64 client was used only for static analysis. No live client validation is included in this module.
+Live game-client observations are recorded in `COVERAGE.md`. The automated tests use synthetic ACP clients and do not require the Windows game client or an original server process.
 
 ## ACP test client
 
@@ -80,6 +80,43 @@ export AC_TEST_ENTRY_LIST=/path/to/entry_list.ini
 go test -count=1 ./internal/server -run '^TestACPDifferential$'
 ```
 
+To run only selected scenarios, set a comma-separated `AC_TEST_SCENARIOS`
+filter, for example:
+
+```sh
+AC_TEST_SCENARIOS=race_start,time_sync go test -count=1 -v ./internal/server -run '^TestACPDifferential$'
+```
+
+Run the optional UDP-plugin differential scenarios with:
+
+```sh
+export AC_ORIGINAL_BINARY=/path/to/acServer
+export AC_REMAKE_BINARY=/path/to/acserver
+go test -count=1 -v ./internal/server -run '^(TestPluginDifferential|TestPluginConnectedDifferential)$'
+```
+
+These tests start isolated loopback servers and compare startup, padded and truncated plugin requests, session controls, chat, realtime updates, laps, collisions, and disconnect notifications. They use synthetic identifiers and are skipped unless both binary variables are set.
+
+The Stracker contract tests use an independent ACSP decoder and synthetic clients. They cover session controls, admin kick/ban, connection and chat events, lap leaderboards, and end-session JSON notification without requiring the game client.
+
+Additional optional differential tests compare practice and race result JSON and a two-client restart sequence:
+
+```sh
+export AC_ORIGINAL_BINARY=/path/to/acServer
+export AC_REMAKE_BINARY=/path/to/acserver
+go test -count=1 -v ./internal/server -run '^(TestStrackerResultDifferential|TestStrackerRaceResultDifferential|TestStrackerMultiClientRestartDifferential)$'
+```
+
+The race result test takes about 45 seconds because the original enforces a 20-second minimum race wait for each server process.
+
 The differential runner starts fresh processes for each scenario and writes a
 sanitized JSON report to `test-results/acp-differential.json`. Set
 `AC_TEST_REPORT` to choose another path. Generated reports are ignored by Git.
+
+The ACP scenarios include asynchronous ping, race-start, and reconnect traffic.
+The comparator preserves per-client causal order and reports asynchronous UDP
+race-start, ping, and time-sync differences separately. Delayed reconnect is a
+strict scenario; immediate EOF/reconnect remains a separate diagnostic because
+the original can select another pickup slot before processing EOF. A differential
+report is evidence for the observed run, not a complete parity proof; see
+`COVERAGE.md` for the current limits.

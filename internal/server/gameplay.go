@@ -15,7 +15,7 @@ func (s *Server) handleDamageMessage(client *TCPClient, msg *protocol.DamageMess
 	if err != nil {
 		return err
 	}
-	s.broadcastTCP(packet, client)
+	s.broadcastHandshakeTCP(packet, client)
 	return nil
 }
 
@@ -32,6 +32,22 @@ func (s *Server) handleTyreCompoundMessage(client *TCPClient, msg *protocol.Tyre
 	if err != nil {
 		return err
 	}
-	s.broadcastTCP(packet, client)
+	s.broadcastHandshakeTCP(packet, client)
+	return nil
+}
+
+func (s *Server) handleMandatoryPitMessage(client *TCPClient, msg *protocol.MandatoryPitMessage) error {
+	if client == nil || client.Car == nil || msg == nil {
+		return ErrNotConnected
+	}
+	s.mu.Lock()
+	client.Car.MandatoryPit = msg.State
+	sessionID := client.Car.SessionID
+	s.mu.Unlock()
+	packet, err := protocol.MarshalMandatoryPitServerMessage(sessionID, msg)
+	if err != nil {
+		return err
+	}
+	s.broadcastHandshakeTCP(packet, nil)
 	return nil
 }
