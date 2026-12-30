@@ -1,0 +1,4 @@
+# The deployment and build jobs use the online shared AI runner.
+self-hosted-runner:
+  labels:
+    - shared-ai

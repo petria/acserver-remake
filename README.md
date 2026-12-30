@@ -139,6 +139,8 @@ The GitHub Actions workflow runs the Go checks, builds the image, and pushes
 commit-SHA and `latest` tags to GHCR after a successful `main` build. The test
 deployment uses the commit-SHA tag so the server runs the exact tested build.
 Pull requests build the image without pushing or deploying it.
+The jobs use the online `shared-ai` self-hosted runner, matching the reference
+bot project's deployment model.
 
 The test environment requires these GitHub secrets:
 
